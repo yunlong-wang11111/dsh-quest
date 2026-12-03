@@ -1,21 +1,30 @@
 # dsh-quest —— AI 任务执行与治理层
 
-![version](https://img.shields.io/github/v/tag/yunlong-wang11111/dsh-quest?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&sort=semver)
+![version](https://img.shields.io/github/v/tag/yunlong-wang11111/dsh-quest?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&sort=semver) [![npm](https://img.shields.io/npm/v/dsh-quest-service)](https://www.npmjs.com/package/dsh-quest-service)
 
-> **多 Agent 分层治理与确定性任务执行层**——主对话立项验收、子代理/子对话并行施工、独立进程层跑长任务：DAG 依赖流转、事件驱动监控、机器判定验收、署名回执路由、自动修复与全盘技术图谱画板。
-> **A multi-agent governance & deterministic execution layer (MCP + DSH)**: DAG pipelines, detached background processes, event-driven monitoring, machine-verified acceptance, signed receipt routing, auto-fix, and a web dashboard.
+给任何 AI 编程助手（Claude Code / Codex / Cursor / DSH…）一条**任务执行车道**。你让 AI 跑一个 40 分钟的训练，它派单后就能接着干别的：命令在独立进程里跑，不占你的终端；跑完由机器按你定的判据核对（关键词 / 产物 / 指标），结果作为一条回执送回派单的那个会话；服务中途重启，没跑完的任务会被自动接管。模型只负责派单和验收。
 
-## 分层治理与执行架构 / Architecture
+**English:** dsh-quest gives any MCP client a real task-execution lane: the agent delegates a long command, keeps working, and gets a machine-verified receipt back — instead of babysitting a terminal.
 
-![dsh-quest 多Agent分层治理与任务执行架构](docs/architecture.svg)
+![quest 控制台：任务线与计划路线](assets/dashboard-tasks.png)
 
-> 完整架构说明（五层权责分工、决策三级制、岗位授权、数据三分区治理与跨工作区防乒乓护栏）见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**；可直接复用的通用行为条令模板见 **[AGENTS.example.md](AGENTS.example.md)**。
+## 它能帮你做什么 / Highlights
 
-## 快速开始与生态模块 / Quick Start
+- **长任务不占终端**：训练、仿真、编译在后台进程里跑，对话回合不被挂死，会话退出进程也不死
+- **成没成由机器说了算**：派单时写明成功判据（关键词 / 产物新鲜度 / 指标阈值），结束时强制核对，不靠模型自述
+- **多节点流水线自动流转**：`after:` 串依赖、`when:` 做条件分支；代码还没写完也能先立"意图节点"占位
+- **回执找对人**：谁派的活回给谁，主对话不再被无关通知灌满
+- **多 Agent 协作有章法**：子对话并行推进大阶段、失败自动修复（带预算）、控制台画板随时可查
+
+## 快速开始 / Quick Start
 
 - **非 DSH 用户（Claude Code / Cursor / ZCode 等任意 MCP 客户端）**：请看 **[README-MCP.md](README-MCP.md)**
 - **GUI 安装向导**：终端执行 `npx dsh-quest-service install`，浏览器里勾选组件一键安装（含镜像加速，国内网络友好）
-- **可选生态模块**（独立仓库，按需安装，向导里可勾选）：
+- **从源码手动安装**（DSH 插件 / 服务运维）：见下文[手动安装](#manual-setup)
+
+## 生态模块 / Ecosystem
+
+可选生态模块（独立仓库，按需安装，向导里可勾选）：
 
 | 模块 | 功能 | 仓库 |
 |---|---|---|
@@ -33,7 +42,42 @@
 - 在线浏览本服务器的全部工具列表与质量评分，**无需本地安装**即可先看再决定；
 - 用 [MCP Inspector](https://glama.ai/mcp/inspector) 在线试跑工具。
 
-> 下方详细文档面向 DSH（DeepSeek Harness）插件用户与服务运维参考。
+## 截图 / Screenshots
+
+### 控制台：全盘技术图谱
+
+![quest 控制台「技术图谱」页](assets/tech-radar.png)
+
+（图中工作区方向名已做脱敏替换。）
+
+### 生态安装向导
+
+![quest 生态安装向导](assets/installer.png)
+
+## 架构 / Architecture
+
+### 运行时拓扑
+
+```
+┌ DSH（AI 对话服务，3080）────────────┐   ┌ quest 服务（独立进程，3110）──────────────┐
+│ 主对话：quest_plan / dispatch /     │   │ plan.md（任务线定义，人可改）              │
+│        status / log 四个工具        │──→│ ledger.jsonl（追加式事件账本）            │
+│                                    │   │ 作业执行器（独立进程/超时护栏/预检）       │
+│ worker / fixer 一次性会话 ←─────────┼───│ 判定器（ok/crashed/timeout/suspect）     │
+│ （读交接+日志→总结/最小修复→归档）    │   │ auto_fix（预算+.bak备份+diff审计+重派）  │
+└────────────────────────────────────┘   │ after 依赖链（DAG 自动流转/失败冻结）     │
+                                          └───────┬─────────────────────────────────┘
+                                                  ↓ QQ 直推（带 AI 总结）
+                                              你的手机
+```
+
+核心设计原则：**状态进文件不进会话**（账本在磁盘，主对话只在被问时拉取一次）；**推送的东西永远不进会话，进会话的永远是你拉取的**。
+
+### 分层治理模型
+
+![dsh-quest 多Agent分层治理与任务执行架构](docs/architecture.svg)
+
+> 完整架构说明（五层权责分工、决策三级制、岗位授权、数据三分区治理与跨工作区防乒乓护栏）见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**；可直接复用的通用行为条令模板见 **[AGENTS.example.md](AGENTS.example.md)**。
 
 ## 为什么做这个 / Why
 
@@ -67,23 +111,6 @@ Claude Code、Codex、ZCode 这类 agent 都自带后台执行（`run_in_backgro
 
 换个说法：**agent 的后台是"内存里的待办"，quest 是"磁盘上的任务线"**——前者属于某一次对话，后者属于你的工作区。这也是它能被不同 agent 轮流驱动而状态连续的原因。
 
-## 架构 / Architecture
-
-```
-┌ DSH（AI 对话服务，3080）────────────┐   ┌ quest 服务（独立进程，3110）──────────────┐
-│ 主对话：quest_plan / dispatch /     │   │ plan.md（任务线定义，人可改）              │
-│        status / log 四个工具        │──→│ ledger.jsonl（追加式事件账本）            │
-│                                    │   │ 作业执行器（独立进程/超时护栏/预检）       │
-│ worker / fixer 一次性会话 ←─────────┼───│ 判定器（ok/crashed/timeout/suspect）     │
-│ （读交接+日志→总结/最小修复→归档）    │   │ auto_fix（预算+.bak备份+diff审计+重派）  │
-└────────────────────────────────────┘   │ after 依赖链（DAG 自动流转/失败冻结）     │
-                                          └───────┬─────────────────────────────────┘
-                                                  ↓ QQ 直推（带 AI 总结）
-                                              你的手机
-```
-
-核心设计原则：**状态进文件不进会话**（账本在磁盘，主对话只在被问时拉取一次）；**推送的东西永远不进会话，进会话的永远是你拉取的**。
-
 ## 功能 / Features
 
 - **多 agent 协作三层**：主对话（决策/验收）→ `quest_spawn` 真子对话（独立上下文推进大阶段，简报契约有界返回、超期看护、`quest_tell` 中途引导）→ 子代理（会话内一次性检索）。行为纪律模板见 [AGENTS.example.md](AGENTS.example.md)（决策分级/小组制/冒烟归属，复制进你的 DSH 全局指令即可复现同款作业方式）
@@ -92,12 +119,15 @@ Claude Code、Codex、ZCode 这类 agent 都自带后台执行（`run_in_backgro
 - **auto_fix 自动修复**（节点级开关）：失败 → fixer 做**机械性最小修复**（显存/NaN/路径；**绝不碰实验逻辑**）→ `.bak` 备份 → 语法验证 → 自动重派；预算烧尽或判断需人工则停手告警；修复后服务端做**客观逐行 diff** 上报
 - **回执与通知路由**：署名派发的任务成败都回执派发者（`dispatchedBy`），失败上报定向链（派发者→登记主对话→死信复活）；收敛通知可配置/关闭——"什么时候汇报"的主动权可完全交给 AI
 - **实验登记簿与环境指纹**（`quest_exp_log` / `quest_exp_query`）：任务终态自动落一条实验骨架——命令、车道、**环境指纹**（解释器版本 + git HEAD，复现凭证）、判定；假设/metrics/结论由 AI 收尾时补记。`experiments.jsonl` append-only 永不改写（事件溯源），翻页/换会话后用 `quest_exp_query` 查"试过什么、结果多少、为什么败"，不靠翻聊天记录——实验记忆从会话上下文里解耦出来
-- **跨 agent（MCP）**：12 个工具以标准 MCP 暴露，Claude Code / Codex / ZCode / Cursor 等可直接调用；quest 本体零模型依赖——执行、判定、指标、超时、重试、通知全程不需要 AI
+- **跨 agent（MCP）**：17 个工具以标准 MCP 暴露，Claude Code / Codex / ZCode / Cursor 等可直接调用；quest 本体零模型依赖——执行、判定、指标、超时、重试、通知全程不需要 AI
 - **中断恢复**：机器重启后检测被腰斩的任务（系统开机时刻判定），有断点存档且节点声明 `resume_on_boot` 时提示续跑；重派自动注入 `QUEST_RESUME_FROM`
 - **通知出口 provider 无关**：bridge / webhook（Telegram/钉钉/飞书/企微/ntfy 模板见下文），推送带重试+落盘队列（图片同）
 - **崩溃韧性**：账本追加式 + 状态可重建；WSL 车道负载由 systemd 认养（quest 重启免疫）；quest 自带守护循环
 
-## 快速上手 / Quick Start
+> 下方详细文档面向 DSH（DeepSeek Harness）插件用户与服务运维参考。
+
+<a id="manual-setup"></a>
+## 手动安装（从源码） / Manual setup
 
 要求：Node.js ≥ 20。**DSH 不是必需的**——quest 可独立运行（纯机械模式），DSH 只用于可选的任务总结与自动修复；Windows 与 Linux 都能跑（WSL 执行车道为 Windows 专属）。
 
