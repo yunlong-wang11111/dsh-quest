@@ -1,0 +1,183 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="790" viewBox="0 0 1280 790" role="img" aria-label="dsh-quest Multi-Agent Governance and Execution Architecture">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1,1 L9,5 L1,9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1,1 L9,5 L1,9 z" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1,1 L9,5 L1,9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1,1 L9,5 L1,9 z" fill="#f59e0b"/>
+    </marker>
+    <style>
+      .t { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .h1 { fill: #f8fafc; font-size: 21px; font-weight: 700; }
+      .sub { fill: #94a3b8; font-size: 12.5px; }
+      .ltag { fill: #64748b; font-size: 11px; font-weight: 700; letter-spacing: 0.8px; }
+      .ct { fill: #f1f5f9; font-size: 14.5px; font-weight: 700; }
+      .cb { fill: #cbd5e1; font-size: 12px; }
+      .cm { fill: #94a3b8; font-size: 11px; }
+      .pill { font-size: 10.5px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1280" height="790" rx="16" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5"/>
+  <rect x="0" y="0" width="1280" height="4" rx="2" fill="url(#accentBar)"/>
+
+  <!-- Header -->
+  <text x="34" y="42" class="t h1">dsh-quest · 多Agent分层治理与任务执行架构</text>
+  <text x="34" y="64" class="t sub">Multi-Agent Governance &amp; Deterministic Execution — 分级决策 · 岗位授权 · 进程执行 · 数据三分区 · 跨区防乒乓</text>
+
+  <!-- Tier badges right top -->
+  <rect x="860" y="24" width="120" height="24" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="920" y="40" text-anchor="middle" class="t pill" fill="#fbbf24">③ 人工拍板层</text>
+  <rect x="990" y="24" width="120" height="24" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="1050" y="40" text-anchor="middle" class="t pill" fill="#38bdf8">② 自主协同层</text>
+  <rect x="1120" y="24" width="126" height="24" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="1183" y="40" text-anchor="middle" class="t pill" fill="#34d399">① 确定性执行层</text>
+
+  <!-- ==================== LAYER 1: HUMAN OWNER ==================== -->
+  <text x="34" y="102" class="t ltag">LAYER 1 · HUMAN DECISION</text>
+  <rect x="34" y="110" width="1212" height="72" rx="12" fill="#171f32" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="1.3"/>
+  <rect x="48" y="124" width="136" height="24" rx="6" fill="#f59e0b" fill-opacity="0.18"/>
+  <text x="116" y="140" text-anchor="middle" class="t pill" fill="#fbbf24">人类决策者 (Owner)</text>
+  <text x="200" y="141" class="t ct">只聚焦 ③ 级不可逆决策：研究方向 · 算力预算 · 对外口径 · 工作区翻页</text>
+  <text x="200" y="164" class="t cm">双向通知出口（IM Bridge / Webhook）：高信号简报 + 带建议的审批请求（quest_notify），屏蔽中途节点噪声</text>
+  <rect x="1010" y="126" width="216" height="40" rx="8" fill="#0f172a" stroke="#334155"/>
+  <text x="1118" y="144" text-anchor="middle" class="t cm" fill="#cbd5e1">决策分级口诀</text>
+  <text x="1118" y="159" text-anchor="middle" class="t pill" fill="#fbbf24">可逆补实验=②自主 · 不可逆=③请示</text>
+
+  <!-- Arrows L1 <-> L2 -->
+  <line x1="360" y1="182" x2="360" y2="222" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#arrAmber)" marker-start="url(#arrAmber)"/>
+  <text x="372" y="206" class="t cm" fill="#fbbf24">③ 级请示（带建议） / 阶段简报</text>
+
+  <!-- ==================== LAYER 2: COORDINATOR + REVIEWER ==================== -->
+  <text x="34" y="218" class="t ltag">LAYER 2 · GOVERNANCE &amp; REVIEW</text>
+
+  <!-- Coordinator Card -->
+  <rect x="34" y="226" width="670" height="126" rx="12" fill="#132036" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1.4"/>
+  <rect x="50" y="240" width="166" height="24" rx="6" fill="#38bdf8" fill-opacity="0.18"/>
+  <text x="133" y="256" text-anchor="middle" class="t pill" fill="#7dd3fc">主对话 · Coordinator</text>
+  <text x="230" y="257" class="t ct">立项规划 · 战术决策 · 最终验收与定稿归档</text>
+  <text x="50" y="284" class="t cb">• 权限来源：通过 <tspan class="mono" fill="#7dd3fc">quest_register_main</tspan> 登记本工作区主控权（只收自己署名的回执）</text>
+  <text x="50" y="305" class="t cb">• 职责边界：写 <tspan class="mono" fill="#7dd3fc">plan.md</tspan>（DAG 依赖 / 意图节点 / <tspan class="mono" fill="#7dd3fc">when:</tspan> 分支），② 级战术自主拍板</text>
+  <text x="50" y="326" class="t cb">• 单一写手：唯一有权将待审产物移入 <tspan class="mono" fill="#34d399">verified/</tspan>、登记 <tspan class="mono" fill="#34d399">INDEX.md</tspan> 与打定稿快照</text>
+
+  <!-- Reviewer Card -->
+  <rect x="756" y="226" width="490" height="126" rx="12" fill="#1a1833" stroke="#a78bfa" stroke-opacity="0.65" stroke-width="1.4"/>
+  <rect x="772" y="240" width="194" height="24" rx="6" fill="#a78bfa" fill-opacity="0.18"/>
+  <text x="869" y="256" text-anchor="middle" class="t pill" fill="#c4b5fd">独立审核员 · Reviewer</text>
+  <text x="978" y="257" class="t ct">异模型交叉审计</text>
+  <text x="772" y="284" class="t cb">• 岗位授权：以 <tspan class="mono" fill="#c4b5fd">quest_register_role</tspan> 登记为准（读文档≠授权）</text>
+  <text x="772" y="305" class="t cb">• 审计对象：只读审核 <tspan class="mono" fill="#c4b5fd">verified/final/</tspan> 快照与关键口径</text>
+  <text x="772" y="326" class="t cb">• 结论回投：机器直达主对话（留档或通知撤档，自己不动文件）</text>
+
+  <!-- Arrow Coordinator <-> Reviewer -->
+  <line x1="704" y1="289" x2="754" y2="289" stroke="#a78bfa" stroke-width="1.8" marker-start="url(#arrPurple)" marker-end="url(#arrPurple)"/>
+  <text x="729" y="278" text-anchor="middle" class="t cm" fill="#c4b5fd">快照</text>
+  <text x="729" y="308" text-anchor="middle" class="t cm" fill="#c4b5fd">回投</text>
+
+  <!-- Arrows L2 -> L3 & L2 -> L4 -->
+  <line x1="360" y1="352" x2="360" y2="394" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrBlue)"/>
+  <text x="370" y="378" class="t cm" fill="#7dd3fc">派检索/施工</text>
+  <line x1="590" y1="352" x2="590" y2="394" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrBlue)"/>
+  <text x="600" y="378" class="t cm" fill="#7dd3fc">quest_spawn（小时级/多路线）</text>
+
+  <!-- ==================== LAYER 3: PARALLEL WORKERS ==================== -->
+  <text x="34" y="390" class="t ltag">LAYER 3 · PARALLEL EXECUTION AGENTS</text>
+
+  <!-- Subagents Card -->
+  <rect x="34" y="398" width="440" height="84" rx="11" fill="#141e30" stroke="#334155" stroke-width="1.2"/>
+  <text x="50" y="422" class="t ct">会话内子代理（Subagents）</text>
+  <text x="50" y="444" class="t cb">• 分钟级任务：并行文献/代码检索、只读分析、脚本施工</text>
+  <text x="50" y="464" class="t cm">• 写完后用 <tspan class="mono" fill="#7dd3fc">quest_specify</tspan> 回填意图节点；长活需 <tspan class="mono" fill="#7dd3fc">quest_track</tspan> 记账</text>
+
+  <!-- Spawned Sessions Card -->
+  <rect x="492" y="398" width="446" height="84" rx="11" fill="#141e30" stroke="#334155" stroke-width="1.2"/>
+  <text x="508" y="422" class="t ct">独立子对话（Spawned Sessions / Lane 组）</text>
+  <text x="508" y="444" class="t cb">• 小时级独立阶段或多路线对照（探针并行，施工串行）</text>
+  <text x="508" y="464" class="t cm">• 简报契约有界返回派发者；单层限制（子对话不再派生子对话）</text>
+
+  <!-- Ephemeral Worker/Fixer Card -->
+  <rect x="956" y="398" width="290" height="84" rx="11" fill="#142329" stroke="#2dd4bf" stroke-opacity="0.5" stroke-width="1.2"/>
+  <text x="972" y="422" class="t ct" fill="#99f6e4">一次性收尾 / 修复代理</text>
+  <text x="972" y="444" class="t cb">• Worker：任务终态自动总结后归档</text>
+  <text x="972" y="464" class="t cm">• Fixer：失败带预算自动修复（.bak+diff）</text>
+
+  <!-- Arrows L3 -> L4 -->
+  <line x1="420" y1="482" x2="420" y2="520" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+  <line x1="715" y1="482" x2="715" y2="520" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+  <line x1="1100" y1="520" x2="1100" y2="484" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+  <text x="430" y="506" class="t cm" fill="#6ee7b7">≥1min 命令一律走 quest（带 by 署名）</text>
+  <text x="1110" y="506" class="t cm" fill="#6ee7b7">事件触发</text>
+
+  <!-- ==================== LAYER 4: QUEST CORE ==================== -->
+  <text x="34" y="516" class="t ltag">LAYER 4 · QUEST DETERMINISTIC ENGINE (PROCESS LANE)</text>
+  <rect x="34" y="524" width="1212" height="110" rx="12" fill="#0f2321" stroke="#34d399" stroke-opacity="0.65" stroke-width="1.4"/>
+
+  <!-- 4 Engine Modules -->
+  <rect x="50" y="540" width="276" height="78" rx="9" fill="#0d1724" stroke="#1e3a3a"/>
+  <text x="64" y="563" class="t ct" fill="#6ee7b7">DAG 编排 &amp; ①级自动分支</text>
+  <text x="64" y="584" class="t cm">after 依赖链 · when: 指标/结论条件路由</text>
+  <text x="64" y="602" class="t cm">意图节点(draft → pending) · 人工门禁</text>
+
+  <rect x="342" y="540" width="276" height="78" rx="9" fill="#0d1724" stroke="#1e3a3a"/>
+  <text x="356" y="563" class="t ct" fill="#6ee7b7">独立进程车道 &amp; 崩溃认领</text>
+  <text x="356" y="584" class="t cm">OS 事件感知退出（零轮询，不占交互终端）</text>
+  <text x="356" y="602" class="t cm">Windows / WSL 双车道 · 重启 3s 自动认领</text>
+
+  <rect x="634" y="540" width="286" height="78" rx="9" fill="#0d1724" stroke="#1e3a3a"/>
+  <text x="648" y="563" class="t ct" fill="#6ee7b7">机器判定器 &amp; 署名回执路由</text>
+  <text x="648" y="584" class="t cm">强制核对关键词 / 产物新鲜度 / 指标阈值</text>
+  <text x="648" y="602" class="t cm">宽限复核 · by 署名精准投递（零串台）</text>
+
+  <rect x="936" y="540" width="294" height="78" rx="9" fill="#0d1724" stroke="#1e3a3a"/>
+  <text x="950" y="563" class="t ct" fill="#6ee7b7">事件账本 &amp; 控制台画板</text>
+  <text x="950" y="584" class="t cm">Append-Only ledger.jsonl + 工作区会话索引</text>
+  <text x="950" y="602" class="t cm">Web 画板：任务线 / 日志 / 全盘技术图谱</text>
+
+  <!-- ==================== LAYER 5: DATA GOVERNANCE & CROSS-WS ==================== -->
+  <text x="34" y="662" class="t ltag">LAYER 5 · DATA TRUST BOUNDARY &amp; CROSS-WORKSPACE PROTOCOL</text>
+
+  <!-- Data 3-Zone -->
+  <rect x="34" y="670" width="690" height="96" rx="12" fill="#131a2a" stroke="#334155" stroke-width="1.2"/>
+  <text x="50" y="693" class="t ct">数据三分区治理（路径即信任状态 · INDEX.md 即持久化记忆）</text>
+
+  <rect x="50" y="706" width="184" height="46" rx="8" fill="#1e293b" stroke="#f59e0b" stroke-opacity="0.6"/>
+  <text x="142" y="725" text-anchor="middle" class="mono pill" fill="#fbbf24">out/ 待审区</text>
+  <text x="142" y="742" text-anchor="middle" class="t cm">节点/子代理产物只落此</text>
+
+  <line x1="234" y1="729" x2="266" y2="729" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+
+  <rect x="268" y="706" width="224" height="46" rx="8" fill="#1e293b" stroke="#34d399" stroke-opacity="0.7"/>
+  <text x="380" y="725" text-anchor="middle" class="mono pill" fill="#6ee7b7">verified/ + INDEX.md + final/</text>
+  <text x="380" y="742" text-anchor="middle" class="t cm">主对话验收移入 · 审核员审快照</text>
+
+  <line x1="492" y1="729" x2="524" y2="729" stroke="#f87171" stroke-width="1.6"/>
+  <polygon points="526,729 518,725 518,733" fill="#f87171"/>
+
+  <rect x="526" y="706" width="182" height="46" rx="8" fill="#1e293b" stroke="#f87171" stroke-opacity="0.6"/>
+  <text x="617" y="725" text-anchor="middle" class="mono pill" fill="#fca5a5">rejected/ 隔离区</text>
+  <text x="617" y="742" text-anchor="middle" class="t cm">错误移出留证据，永不静默删</text>
+
+  <!-- Cross-workspace Protocol -->
+  <rect x="742" y="670" width="504" height="96" rx="12" fill="#131a2a" stroke="#334155" stroke-width="1.2"/>
+  <text x="758" y="693" class="t ct">跨工作区 / 跨客户端协作护栏</text>
+  <text x="758" y="716" class="t cb">• 对账走文件（写 <tspan class="mono" fill="#7dd3fc">out/回执_*.md</tspan>），消息只作门铃，不靠人工复制转发</text>
+  <text x="758" y="736" class="t cb">• 防乒乓硬闸：单次协作最多 3 轮；达到目的即停（禁客套互回）</text>
+  <text x="758" y="756" class="t cm">• 速率熔断：同方向 10 分钟 &gt;4 条自动阻断并升级人工仲裁，永不互相写对方 verified/</text>
+</svg>

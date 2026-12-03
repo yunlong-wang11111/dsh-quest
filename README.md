@@ -21,6 +21,12 @@
 > **多 agent 协作的科研作业系统**——主对话决策、子对话并行执行、进程层跑任务：后台执行、事件驱动监控、自动派发与流转、机器判定验收、署名回执路由，AI 只负责"立项与验收"。
 > A multi-agent orchestration system for research: a decision-making main agent, parallel sub-conversations, and a process lane for jobs — background execution, event-driven monitoring, auto-dispatch, machine-verified acceptance, and signed receipts — while the model only plans and reviews.
 
+## 分层治理与执行架构 / Architecture
+
+![dsh-quest 多Agent分层治理与任务执行架构](docs/architecture.svg)
+
+> 完整架构说明（五层权责分工、决策三级制、岗位授权、数据三分区治理与跨工作区防乒乓护栏）见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**；可直接复用的通用行为条令模板见 **[AGENTS.example.md](AGENTS.example.md)**。
+
 ## 为什么做这个 / Why
 
 在 AI 对话客户端里跑长实验有三个老毛病：
