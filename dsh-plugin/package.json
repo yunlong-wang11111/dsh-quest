@@ -1,6 +1,7 @@
 {
   "name": "dsh-quest",
   "version": "0.1.0",
+  "description": "dsh-quest DSH 插件端：多 Agent 分层治理与后台任务执行桥接（DAG 计划/进程监控/机器判定/控制台画板）",
   "private": true,
   "type": "module",
   "main": "index.js",

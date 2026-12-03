@@ -1,31 +1,30 @@
-# quest —— AI 任务执行与治理层
-
-> **非 DSH 用户（Claude Code / Cursor / ZCode 等任意 MCP 客户端）请看 [README-MCP.md](README-MCP.md)**
->
-> **⭐ 0.9.2 新：GUI 安装向导** —— `npx dsh-quest-service install`，浏览器里勾选组件一键安装（含镜像加速，国内网络友好）。
->
-> **可选生态模块**（独立仓库，按需装，向导里可勾选）：
-> | 模块 | 功能 | 仓库 |
-> |---|---|---|
-> | paper-fetch-mcp | 论文全文 PDF（OA 优先+订阅机构路由+全文 txt） | [yunlong-wang11111/paper-fetch-mcp](https://github.com/yunlong-wang11111/paper-fetch-mcp) |
-> | cae-lanes | CAE 仿真辅助（网格/TikZ 流程图/Abaqus-Comsol 接口/3D 结果在线查看） | [yunlong-wang11111/cae-lanes](https://github.com/yunlong-wang11111/cae-lanes) |
-> | mcp-libre | docx↔pdf 文档转换（公式感知路由保真） | [yunlong-wang11111/mcp-libre](https://github.com/yunlong-wang11111/mcp-libre) |
-> | qq-bridge-work | QQ 桥工作版（群→工作区映射/审批推送/晨报） | [yunlong-wang11111/qq-bridge-work](https://github.com/yunlong-wang11111/qq-bridge-work) |
->
-> 下方文档面向 DSH（DeepSeek Harness）插件用户。
-
-# dsh-quest
+# dsh-quest —— AI 任务执行与治理层
 
 ![version](https://img.shields.io/github/v/tag/yunlong-wang11111/dsh-quest?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&sort=semver)
 
-> **多 agent 协作的科研作业系统**——主对话决策、子对话并行执行、进程层跑任务：后台执行、事件驱动监控、自动派发与流转、机器判定验收、署名回执路由，AI 只负责"立项与验收"。
-> A multi-agent orchestration system for research: a decision-making main agent, parallel sub-conversations, and a process lane for jobs — background execution, event-driven monitoring, auto-dispatch, machine-verified acceptance, and signed receipts — while the model only plans and reviews.
+> **多 Agent 分层治理与确定性任务执行层**——主对话立项验收、子代理/子对话并行施工、独立进程层跑长任务：DAG 依赖流转、事件驱动监控、机器判定验收、署名回执路由、自动修复与全盘技术图谱画板。
+> **A multi-agent governance & deterministic execution layer (MCP + DSH)**: DAG pipelines, detached background processes, event-driven monitoring, machine-verified acceptance, signed receipt routing, auto-fix, and a web dashboard.
 
 ## 分层治理与执行架构 / Architecture
 
 ![dsh-quest 多Agent分层治理与任务执行架构](docs/architecture.svg)
 
 > 完整架构说明（五层权责分工、决策三级制、岗位授权、数据三分区治理与跨工作区防乒乓护栏）见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**；可直接复用的通用行为条令模板见 **[AGENTS.example.md](AGENTS.example.md)**。
+
+## 快速开始与生态模块 / Quick Start
+
+- **非 DSH 用户（Claude Code / Cursor / ZCode 等任意 MCP 客户端）**：请看 **[README-MCP.md](README-MCP.md)**
+- **GUI 安装向导**：终端执行 `npx dsh-quest-service install`，浏览器里勾选组件一键安装（含镜像加速，国内网络友好）
+- **可选生态模块**（独立仓库，按需安装，向导里可勾选）：
+
+| 模块 | 功能 | 仓库 |
+|---|---|---|
+| paper-fetch-mcp | 论文全文 PDF（OA 优先+订阅机构路由+全文 txt） | [yunlong-wang11111/paper-fetch-mcp](https://github.com/yunlong-wang11111/paper-fetch-mcp) |
+| cae-lanes | CAE 仿真辅助（网格/TikZ 流程图/Abaqus-Comsol 接口/3D 结果在线查看） | [yunlong-wang11111/cae-lanes](https://github.com/yunlong-wang11111/cae-lanes) |
+| mcp-libre | docx↔pdf 文档转换（公式感知路由保真） | [yunlong-wang11111/mcp-libre](https://github.com/yunlong-wang11111/mcp-libre) |
+| qq-bridge-work | QQ 桥工作版（群→工作区映射/审批推送/晨报） | [yunlong-wang11111/qq-bridge-work](https://github.com/yunlong-wang11111/qq-bridge-work) |
+
+> 下方详细文档面向 DSH（DeepSeek Harness）插件用户与服务运维参考。
 
 ## 为什么做这个 / Why
 

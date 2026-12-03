@@ -5045,7 +5045,9 @@ server.listen(CFG.port || 3110, '127.0.0.1', () => {
           id, command: n?.command || '', cwd: n?.cwd || plan.meta?.workspace || '',
           expectMinutes: n?.expectMinutes ?? 30, timeoutSeconds: 0,
           shell: n?.shell === 'wsl' ? 'wsl' : 'windows',
-          quiet: true, autoFix: false, fixBudget: 0, when: '', after: [],
+          // 2026-12-03 修：重启再认领的 quick 节点不能硬编码 quiet:true，否则结束后会静默吞掉
+          // 派发者的成功回执（maybeNotifyReceipt）与失败上报（maybeNotifyFailure）；QQ 侧静音由 nodeEvents 独立控制。
+          quiet: false, autoFix: false, fixBudget: 0, when: '', after: [],
           watchRules: [], maxLogMB: 0, pushImages: 0, noCheckpoint: true, handoff: '',
           success: n?.success || '',
         };
