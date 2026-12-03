@@ -6,4 +6,5 @@ quest-config.json
 converge-state.json
 *.bak*
 quest-autostart.vbs.startup-backup
+progress.md
 packages/mcp/node_modules/

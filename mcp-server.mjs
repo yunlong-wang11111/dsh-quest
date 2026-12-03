@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -32,16 +33,71 @@ function token() {
 // quest 本体（server.mjs，HTTP 常驻）才是执行引擎；本桥只是客户端。跨 agent 用户
 // 没有义务手工建服务——MCP 客户端 spawn 本桥 → 桥发现本体没跑 → 自己拉起它。
 // 效果：注册一次 MCP，本体随首个会话自动常驻，MCP 客户端兼任守护。
-async function ensureQuestService() {
-  const probe = async () => {
-    try {
-      const r = await fetch(`${BASE}/api/status`, { headers: { 'x-quest-token': token() }, signal: AbortSignal.timeout(1500) });
-      return r.ok;
-    } catch { return false; }
-  };
-  if (await probe()) return;
+//
+// ★ 2026-11-29 治"quest 工具全部变成 unknown tool"：这一步原先挡在 server.connect() 之前——
+// 本体只要有一阵子应答不过来（DSH 刚重启、大账本回放卡住事件循环），本桥就一直不跟 MCP
+// 客户端握手。DSH 的 MCP 客户端握手失败会自动重连，但连续 10 次后就放弃、把工具注销，
+// 直到重载配置或重启 harness（2026-11-28 17:55 DSH 重启后实测：十次重连每次都误判
+// "本体没跑"、各拉一个重复实例，最后 quest 工具整体消失）。现在改成**先握手、后管本体**：
+// 握手不依赖本体；本体的事放到首次工具调用时再做，并且分清三种状态——
+//   ok    正常应答
+//   slow  端口有人听，但 1.5 秒内没回话：本体在忙。等它，绝不再拉一个
+//         （端口被占着，拉起来的只是陪跑，还要白跑一遍全部账本的启动扫描）
+//   down  端口没人听：确实没在跑，这时才自举
+const SERVICE_HOST = new URL(BASE).hostname;
+const SERVICE_PORT = Number(new URL(BASE).port || 80);
+const SERVICE_IS_LOCAL = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(SERVICE_HOST);
+const BUSY_WAIT_MS = 15000;   // 本体在忙时最多等多久；再久这次工具调用也等不起
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 端口上有没有人在听——"本体在不在"的权威判据，不受本体忙闲影响。 */
+function portListening() {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: SERVICE_HOST, port: SERVICE_PORT });
+    const done = (v) => { s.destroy(); resolve(v); };
+    s.setTimeout(700, () => done(false));
+    s.once('connect', () => done(true));
+    s.once('error', () => done(false));
+  });
+}
+
+/** 本体现在是什么状态：ok / slow / down。 */
+async function serviceState() {
+  // 探 /api/ping（2026-11-30 改）：只证明"进程活着、事件循环能应答"，不做任何账本计算。
+  // 原先探 /api/status——那个接口在大工作区上要算几秒（账本回放），必然超过 1.5 秒的探活上限，
+  // 于是每次工具调用都被自己的探活挡住，报"服务正忙"，指令投不出去。
+  // 老版本 quest 没有 /api/ping 会回 404：只要能在限时内应答，进程就是在的，照样算 ok
+  // （令牌不对这类错误留给真正的工具调用去如实报）。
+  try {
+    await fetch(`${BASE}/api/ping`, { headers: { 'x-quest-token': token() }, signal: AbortSignal.timeout(1500) });
+    return 'ok';
+  } catch { /* 没在限时内应答：下面用端口有没有人听来判断 */ }
+  return (await portListening()) ? 'slow' : 'down';
+}
+
+let serviceReady = null;   // 首次确认本体可用后一直复用；本体后来掉线就在 q() 里清掉，下次调用重新探
+
+function ensureQuestService() {
+  if (!serviceReady) serviceReady = ensureQuestServiceOnce().catch(() => 'down');
+  return serviceReady;
+}
+
+/** 返回最终状态：ok（可以用）/ slow（本体在忙，已等满）/ down（没起来，自举也没成功）。 */
+async function ensureQuestServiceOnce() {
+  let st = await serviceState();
+  if (st === 'ok') return st;
+  if (st === 'slow') {
+    const t0 = Date.now();
+    while (st === 'slow' && Date.now() - t0 < BUSY_WAIT_MS) {
+      await sleep(1000);
+      st = await serviceState();
+    }
+    if (st !== 'down') return st;   // 恢复了就用；还在忙就如实报忙，不去拉实例
+  }
+  // 走到这里是 down：确实没在跑，才自举
   const serverPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'server.mjs');
-  if (!fs.existsSync(serverPath)) return; // 分离布局（桥与本体不同目录）：不强行拉起
+  if (!SERVICE_IS_LOCAL || !fs.existsSync(serverPath)) return st; // 远端地址或分离布局（桥与本体不同目录）：不强行拉起
   try { fs.mkdirSync(QUEST_HOME, { recursive: true }); } catch {}
   const logFh = fs.openSync(path.join(QUEST_HOME, 'service-autostart.log'), 'a');
   const child = spawn(process.execPath, [serverPath], {
@@ -50,13 +106,22 @@ async function ensureQuestService() {
   });
   child.unref();
   for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 500));
-    if (await probe()) return;
+    await sleep(500);
+    st = await serviceState();
+    if (st === 'ok') return st;
   }
-  // 拉起超时不阻塞桥：工具调用会返回"服务不可达"的明确错误（用户可查 autostart 日志）
+  return st;   // 拉起没成功：工具调用会返回"服务不可达"的明确错误（可查 autostart 日志）
 }
 
 async function q(method, pathname, body, timeoutMs = 60000) {
+  // 首次调用时才确认 / 自举本体（不挡握手，见 ensureQuestService 上方说明）
+  const st = await ensureQuestService();
+  if (st !== 'ok') {
+    serviceReady = null;   // 下次调用重新探
+    return st === 'down'
+      ? { error: true, message: `quest 服务没在运行（${BASE}），自动拉起也没成功——可查 ${path.join(QUEST_HOME, 'service-autostart.log')}` }
+      : { error: true, message: `quest 服务正忙（${BASE} 端口有人应答，但 ${BUSY_WAIT_MS / 1000} 秒内没回话），稍后重试` };
+  }
   const ac = new AbortController();
   const t = setTimeout(() => ac.abort(), timeoutMs);
   try {
@@ -72,6 +137,7 @@ async function q(method, pathname, body, timeoutMs = 60000) {
     if (!resp.ok) return { error: true, status: resp.status, ...json };
     return json;
   } catch (e) {
+    serviceReady = null;   // 本体掉线了：下次调用重新探活 / 自举
     return { error: true, message: `quest 服务不可达（${BASE}）：${String(e?.message || e)}` };
   } finally { clearTimeout(t); }
 }
@@ -412,6 +478,8 @@ server.tool(
   },
 );
 
-// 先确保本体在跑（npm 分发零配置的核心），再挂 stdio 供 MCP 客户端调用。
-await ensureQuestService();
+// 先握手、后管本体（2026-11-29，见 ensureQuestService 上方说明）：握手不依赖 quest 服务，
+// 本体再忙也不挡 DSH / ZCode 这些 MCP 客户端拿到工具清单。自举放到首次工具调用时做，
+// 这里只在后台顺手探一次（npm 分发零配置：注册一次 MCP，本体随首个会话自动常驻）。
 await server.connect(new StdioServerTransport());
+ensureQuestService();

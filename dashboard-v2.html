@@ -82,6 +82,41 @@
   .rm-legend { color:var(--dim); font-size:11.5px; margin-top:7px; line-height:1.7; }
   .rm-donebar { color:var(--fg); font-size:12.5px; line-height:1.7; padding:7px 10px; border:1px solid var(--line);
                 border-radius:8px; background:#0b0e12; }
+  /* ── 全盘科研方向 × 技术栈交叉量化图谱（时间轴页默认视图，2026-12-03） ── */
+  .tr-hd { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
+  .tr-hd h2 { font-size:15px; font-weight:700; margin:0; }
+  .tr-kpis { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .tr-kpi { background:#111722; border:1px solid var(--line); border-radius:8px; padding:6px 11px; min-width:98px; }
+  .tr-kpi .v { font-size:16px; font-weight:700; color:#f8fafc; line-height:1.2; }
+  .tr-kpi .k { font-size:11px; color:var(--dim); }
+  .tr-g2 { display:grid; grid-template-columns:1.55fr 1fr; gap:12px; margin-bottom:12px; align-items:start; }
+  .tr-g3 { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:start; }
+  @media (max-width:1180px) { .tr-g2, .tr-g3 { grid-template-columns:1fr; } }
+  .tr-card { background:#111722; border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow:hidden; }
+  .tr-card h3 { font-size:13.5px; font-weight:600; margin:0 0 3px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .tr-hint { font-size:11.5px; color:var(--dim); margin-bottom:8px; }
+  table.tr-mat { width:100%; border-collapse:separate; border-spacing:2px; font-size:11px; }
+  table.tr-mat th { color:var(--dim); font-weight:500; padding:3px 2px; text-align:center; white-space:nowrap; font-size:10.5px; border:0; }
+  table.tr-mat th.left { text-align:left; padding-left:4px; }
+  table.tr-mat td { border:0; }
+  table.tr-mat td.dname { white-space:nowrap; padding:4px 6px 4px 3px; font-weight:600; color:#e2e8f0; font-size:11.5px; }
+  table.tr-mat td.cell { text-align:center; border-radius:4px; padding:5px 1px; font-weight:600; font-size:10.5px; min-width:32px; cursor:default; }
+  table.tr-mat td.cell:hover { outline:1px solid #38bdf8; }
+  table.tr-rank { width:100%; border-collapse:collapse; font-size:11.5px; }
+  table.tr-rank th, table.tr-rank td { padding:5px 5px; border-bottom:1px solid #1e2736; text-align:left; vertical-align:middle; }
+  table.tr-rank th { color:var(--dim); font-weight:500; font-size:11px; }
+  .tr-pill { display:inline-block; padding:1px 6px; border-radius:999px; font-size:10.5px; font-weight:600; white-space:nowrap; }
+  .tr-p-bridge { background:rgba(167,139,250,.2); color:#c4b5fd; }
+  .tr-p-core { background:rgba(56,189,248,.18); color:#7dd3fc; }
+  .tr-p-spec { background:rgba(45,212,191,.16); color:#5eead4; }
+  .tr-bar-bg { background:#1e2736; height:7px; border-radius:4px; overflow:hidden; width:64px; display:inline-block; vertical-align:middle; margin-right:5px; }
+  .tr-bar-fg { height:100%; border-radius:4px; }
+  .tr-pair { background:#151d2b; border:1px solid var(--line); border-radius:8px; padding:7px 10px; margin-bottom:6px; }
+  .tr-pair-h { display:flex; justify-content:space-between; align-items:center; font-weight:600; font-size:12px; gap:8px; }
+  .tr-pair-s { font-size:11px; color:var(--dim); margin-top:2px; }
+  .tr-sw { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  .tr-leg { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; font-size:11px; color:var(--dim); }
+  #trTip { position:fixed; pointer-events:none; background:rgba(12,19,34,.96); border:1px solid #38bdf8; border-radius:8px; padding:7px 10px; font-size:12px; max-width:320px; z-index:90; display:none; box-shadow:0 10px 28px rgba(0,0,0,.55); }
 </style>
 </head>
 <body>
@@ -102,7 +137,7 @@
 <nav>
   <button data-t="tasks" class="on">任务线</button>
   <button data-t="logs">日志</button>
-  <button data-t="timeline">时间轴</button>
+  <button data-t="timeline">技术图谱</button>
   <button data-t="files">文件</button>
 </nav>
 
@@ -182,25 +217,77 @@
 </section>
 
 <section id="timeline">
-  <!-- ── 研究时间轴（2026-10-01）：实验登记簿 + 节点终态 + 子对话上任，一屏看全局 ── -->
-  <div class="card">
-    <div class="row">
-      <b>研究时间轴</b>
-      <span class="mut" id="tlCount">…</span>
-      <input type="text" id="tlFilter" placeholder="按 direction / 标题 / 结论过滤" style="flex:1;min-width:200px" oninput="renderTimeline()">
-      <select id="tlRange" onchange="loadTimeline()">
-        <option value="0">全部</option>
-        <option value="86400000">24h</option>
-        <option value="604800000">7天</option>
-        <option value="2592000000">30天</option>
-      </select>
-      <span class="mut">● 实验 ○ 节点 ◆ 子对话</span>
+  <!-- ── 全盘科研方向 × 技术栈交叉量化图谱（2026-12-03，替代原时间轴默认视图；右上角可切换回原单区时间轴） ── -->
+  <div id="trView">
+    <div class="card">
+      <div class="tr-hd">
+        <div>
+          <h2>全盘科研方向 × 技术栈交叉量化图谱</h2>
+          <div class="mut" id="trSub" style="font-size:12px">点击本页签自动扫描全部工作区账本…</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="act" onclick="loadTechRadar(true)">强制刷新</button>
+          <button class="act" onclick="toggleRadarLegacy(true)">查看原时间轴</button>
+        </div>
+      </div>
+      <div class="tr-kpis" id="trKpis"></div>
+
+      <div class="tr-g2">
+        <div class="tr-card">
+          <h3><span>1. 涉猎方向 × 核心技术 投入热力矩阵（节点命中数）</span><span class="mut" style="font-size:11px;font-weight:400">行=方向 ｜ 列=技术（按桥梁分降序）</span></h3>
+          <div class="tr-hint">从全部 quest 账本命令行、脚本名、产物与摘要客观抽取；同一节点可同时命中多项技术。</div>
+          <div id="trMatrix" style="overflow-x:auto"></div>
+        </div>
+        <div class="tr-card">
+          <h3><span>2. 方向技术血缘与交叉网络</span><span class="mut" style="font-size:11px;font-weight:400">连线=加权余弦相似度</span></h3>
+          <div class="tr-hint">圆点大小=实验节点量；粗线=共享高度重合的技术底座，悬浮查看共享桥梁技术。</div>
+          <div id="trNet"></div>
+        </div>
+      </div>
+
+      <div class="tr-g3">
+        <div class="tr-card">
+          <h3><span>3. 技术桥梁度量化排行（通用底座 vs 方向专精）</span></h3>
+          <div class="tr-hint">桥梁分 = 覆盖方向数 × 跨方向香农熵 × log(命中节点数)。</div>
+          <div id="trBridge" style="overflow-x:auto"></div>
+        </div>
+        <div class="tr-card">
+          <h3><span>4. 跨方向技术交叉对 &amp; 时间重心演化</span></h3>
+          <div class="tr-hint">上方：方向两两交叉最强的技术纽带；下方：每周各研究方向节点投入堆叠趋势。</div>
+          <div id="trPairs"></div>
+          <div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+            <div style="font-size:12px;font-weight:600;margin-bottom:4px">各研究方向每周实验节奏（节点数堆叠）</div>
+            <div id="trTime"></div>
+            <div class="tr-leg" id="trLegend"></div>
+          </div>
+        </div>
+      </div>
     </div>
-    <div style="position:relative; overflow-x:auto; border:1px solid var(--line); border-radius:8px; background:#0b0e12; min-height:180px; padding:8px">
-      <div id="tlCanvas" style="position:relative; min-width:600px; height:170px"></div>
-    </div>
-    <div id="tlDetail" style="margin-top:8px; display:none; border:1px solid var(--line); border-radius:8px; padding:10px; font-size:12.5px"></div>
   </div>
+
+  <!-- 原单工作区研究时间轴（保留可一键切换） -->
+  <div id="tlLegacyBox" style="display:none">
+    <div class="card">
+      <div class="row">
+        <b>单工作区研究时间轴</b>
+        <span class="mut" id="tlCount">…</span>
+        <input type="text" id="tlFilter" placeholder="按 direction / 标题 / 结论过滤" style="flex:1;min-width:200px" oninput="renderTimeline()">
+        <select id="tlRange" onchange="loadTimeline()">
+          <option value="0">全部</option>
+          <option value="86400000">24h</option>
+          <option value="604800000">7天</option>
+          <option value="2592000000">30天</option>
+        </select>
+        <span class="mut">● 实验 ○ 节点 ◆ 子对话</span>
+        <button class="act" onclick="toggleRadarLegacy(false)">返回技术图谱</button>
+      </div>
+      <div style="position:relative; overflow-x:auto; border:1px solid var(--line); border-radius:8px; background:#0b0e12; min-height:180px; padding:8px">
+        <div id="tlCanvas" style="position:relative; min-width:600px; height:170px"></div>
+      </div>
+      <div id="tlDetail" style="margin-top:8px; display:none; border:1px solid var(--line); border-radius:8px; padding:10px; font-size:12.5px"></div>
+    </div>
+  </div>
+  <div id="trTip"></div>
 </section>
 
 <section id="files">
@@ -270,6 +357,7 @@ document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
   b.classList.add('on'); $('#' + b.dataset.t).classList.add('on');
   if (b.dataset.t === 'gate') loadGate();
   if (b.dataset.t === 'logs') fillLogNodes();
+  if (b.dataset.t === 'timeline') loadTechRadar(false);
 });
 
 async function loadWs() {
@@ -849,6 +937,150 @@ async function doConverge() {
   } catch (e) { toast('请求失败：' + e.message); }
 }
 
+
+// ── 全盘科研方向 × 技术栈交叉量化图谱（2026-12-03，时间轴页默认视图） ──
+const TR_COLORS = ['#38bdf8','#a78bfa','#22c55e','#f59e0b','#f472b6','#2dd4bf','#fb7185','#60a5fa','#c084fc','#94a3b8'];
+let trLoaded = false;
+function toggleRadarLegacy(showLegacy) {
+  document.getElementById('trView').style.display = showLegacy ? 'none' : 'block';
+  document.getElementById('tlLegacyBox').style.display = showLegacy ? 'block' : 'none';
+  if (showLegacy) loadTimeline();
+}
+function trShowTip(ev, html) {
+  const t = document.getElementById('trTip');
+  t.innerHTML = html;
+  t.style.display = 'block';
+  t.style.left = Math.min(window.innerWidth - 340, ev.clientX + 12) + 'px';
+  t.style.top = Math.min(window.innerHeight - 150, ev.clientY + 12) + 'px';
+}
+function trHideTip() { const t = document.getElementById('trTip'); if (t) t.style.display = 'none'; }
+async function loadTechRadar(force) {
+  if (trLoaded && !force) return;
+  document.getElementById('trSub').textContent = force ? '正在重新扫描全部工作区账本…' : '正在加载全盘方向×技术栈图谱…';
+  try {
+    const D = await api('/api/tech-radar' + (force ? '?refresh=1' : ''));
+    trLoaded = true;
+    renderTechRadar(D);
+    if (force) toast('技术图谱已刷新');
+  } catch (e) {
+    document.getElementById('trSub').textContent = '⚠️ 加载失败：' + e.message;
+  }
+}
+function renderTechRadar(D) {
+  const m = D.meta || {};
+  const domColor = new Map((D.domains || []).map((d, i) => [d.id, TR_COLORS[i % TR_COLORS.length]]));
+  document.getElementById('trSub').textContent =
+    `扫描有效工作区 ${m.workspaceCount || 0} 个（归并至 ${(D.domains || []).length} 个方向） ｜ 跨度 ${m.span || '-'} ｜ 生成于 ${m.generatedAt || '-'}${D.cached ? '（缓存）' : `（${D.buildMs || 0}ms）`}`;
+  const cards = [
+    [(m.totalNodes || 0).toLocaleString(), '累计实验节点'],
+    [(D.domains || []).length, '涉猎研究方向'],
+    [(D.techs || []).length, '量化技术栈'],
+    [m.bridgeTechCount || 0, '跨≥3方向桥梁技术'],
+    [`${m.totalHours || 0}h`, '累计计算时长'],
+    [`${m.okRate || 0}%`, '全盘平均成功率'],
+  ];
+  document.getElementById('trKpis').innerHTML = cards.map(([v, k]) =>
+    `<div class="tr-kpi"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`).join('');
+
+  // 1) 热力矩阵
+  const techs = D.techs || [], doms = D.domains || [];
+  const maxVal = Math.max(1, ...(D.matrix || [[]]).flat());
+  let mHtml = `<table class="tr-mat"><thead><tr><th class="left">研究方向(节点/机时)</th>`;
+  for (const t of techs) mHtml += `<th title="${esc(t.name)}：总命中${t.total}次，覆盖${t.domainCount}个方向">${esc(t.short)}</th>`;
+  mHtml += `</tr></thead><tbody>`;
+  doms.forEach((dom, r) => {
+    const col = domColor.get(dom.id);
+    mHtml += `<tr><td class="dname"><span class="tr-sw" style="background:${col}"></span>${esc(dom.name)} <span class="mut" style="font-weight:400;font-size:10px">(${dom.nodes}｜${dom.hours}h)</span></td>`;
+    techs.forEach((t, c) => {
+      const v = (D.matrix[r] && D.matrix[r][c]) || 0;
+      const pct = dom.nodes ? Math.round(v / dom.nodes * 100) : 0;
+      const alpha = v === 0 ? 0.03 : Math.min(0.92, 0.14 + Math.pow(v / maxVal, 0.42) * 0.78);
+      const bg = v === 0 ? 'rgba(255,255,255,0.025)' : `rgba(56,189,248,${alpha.toFixed(2)})`;
+      const fg = v === 0 ? '#334155' : (alpha > 0.55 ? '#04101c' : '#e2e8f0');
+      mHtml += `<td class="cell" style="background:${bg};color:${fg}" data-tip="${esc(dom.name)} × ${esc(t.name)}<br/>命中 <b>${v}</b> 个节点（占该方向 ${pct}%）">${v || '·'}</td>`;
+    });
+    mHtml += `</tr>`;
+  });
+  mHtml += `</tbody></table>`;
+  const mBox = document.getElementById('trMatrix');
+  mBox.innerHTML = mHtml;
+  mBox.querySelectorAll('td.cell').forEach((el) => {
+    el.addEventListener('mousemove', (ev) => trShowTip(ev, el.dataset.tip));
+    el.addEventListener('mouseleave', trHideTip);
+  });
+
+  // 2) 方向技术血缘与交叉网络
+  const W = 620, H = 350, cx = W / 2, cy = H / 2 + 2, R = 128;
+  const pos = new Map();
+  doms.forEach((d, i) => {
+    const ang = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(1, doms.length);
+    pos.set(d.id, { x: cx + R * Math.cos(ang) * 1.42, y: cy + R * Math.sin(ang) * 0.94, d });
+  });
+  let svg = `<svg width="100%" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+  for (const p of (D.domainPairs || [])) {
+    if (p.sim < 0.16) continue;
+    const a = pos.get(p.a), b = pos.get(p.b);
+    if (!a || !b) continue;
+    const sw = (1 + p.sim * 5.2).toFixed(1);
+    const op = Math.min(0.88, 0.2 + p.sim * 0.75).toFixed(2);
+    const col = p.sim >= 0.55 ? '#a78bfa' : (p.sim >= 0.35 ? '#38bdf8' : '#64748b');
+    svg += `<line class="tr-ne" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${col}" stroke-width="${sw}" opacity="${op}" data-tip="<b>${esc(a.d.name)} ↔ ${esc(b.d.name)}</b><br/>技术相似度 <b>${Math.round(p.sim*100)}%</b><br/>共享桥梁技术：${esc((p.shared || []).join('、'))}" />`;
+  }
+  for (const d of doms) {
+    const p = pos.get(d.id);
+    const r = Math.min(30, 11 + Math.sqrt(d.nodes) * 0.32);
+    const col = domColor.get(d.id);
+    svg += `<g class="tr-nn" data-tip="<b>${esc(d.name)}</b><br/>节点 ${d.nodes} ｜ 机时 ${d.hours}h ｜ 成功率 ${Math.round(d.okRate*100)}%<br/>主力技术：${esc((d.topTechs || []).join('、'))}">`;
+    svg += `<circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${col}" fill-opacity=".88" stroke="#0a0f1a" stroke-width="2.2" />`;
+    svg += `<text x="${p.x}" y="${p.y + 3.5}" text-anchor="middle" fill="#04101c" font-size="10.5" font-weight="700">${d.nodes}</text>`;
+    const dy = p.y < cy ? -(r + 8) : (r + 15);
+    const dx = Math.abs(p.x - cx) > 30 ? (p.x > cx ? 12 : -12) : 0;
+    svg += `<text x="${p.x + dx}" y="${p.y + dy}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="600">${esc(d.name)}</text></g>`;
+  }
+  svg += `</svg>`;
+  const nBox = document.getElementById('trNet');
+  nBox.innerHTML = svg;
+  nBox.querySelectorAll('.tr-ne, .tr-nn').forEach((el) => {
+    el.style.cursor = 'pointer';
+    el.addEventListener('mousemove', (ev) => trShowTip(ev, el.dataset.tip));
+    el.addEventListener('mouseleave', trHideTip);
+  });
+
+  // 3) 桥梁技术排行
+  const maxS = Math.max(1, ...techs.map((t) => t.bridgeScore));
+  let bHtml = `<table class="tr-rank"><thead><tr><th>技术栈</th><th>定位</th><th>覆盖</th><th>命中</th><th>桥梁分</th><th>主要分布方向</th></tr></thead><tbody>`;
+  for (const t of techs) {
+    const tag = t.domainCount >= 5 ? `<span class="tr-pill tr-p-bridge">全盘底座</span>` : (t.domainCount >= 3 ? `<span class="tr-pill tr-p-core">跨界桥梁</span>` : `<span class="tr-pill tr-p-spec">方向专精</span>`);
+    const pct = Math.round(t.bridgeScore / maxS * 100);
+    const col = t.domainCount >= 5 ? '#a78bfa' : (t.domainCount >= 3 ? '#38bdf8' : '#2dd4bf');
+    bHtml += `<tr><td><b>${esc(t.name)}</b></td><td>${tag}</td><td><b>${t.domainCount}</b>/${doms.length}</td><td>${t.total}</td><td><span class="tr-bar-bg"><span class="tr-bar-fg" style="width:${pct}%;background:${col}"></span></span>${t.bridgeScore.toFixed(1)}</td><td class="mut" style="font-size:11px">${esc((t.topDomains || []).join('、'))}</td></tr>`;
+  }
+  bHtml += `</tbody></table>`;
+  document.getElementById('trBridge').innerHTML = bHtml;
+
+  // 4) 跨方向交叉对 + 每周节奏
+  document.getElementById('trPairs').innerHTML = (D.domainPairs || []).slice(0, 6).map((p) =>
+    `<div class="tr-pair"><div class="tr-pair-h"><span>${esc(p.aName)} ↔ ${esc(p.bName)}</span><span class="tr-pill tr-p-bridge">技术重合 ${Math.round(p.sim * 100)}%</span></div><div class="tr-pair-s">共享桥梁技术：${esc((p.shared || []).join(' · ') || '无')}</div></div>`
+  ).join('') || '<div class="mut">暂无跨方向交叉</div>';
+
+  const weeks = D.weeks || [];
+  const maxW = Math.max(1, ...weeks.map((w) => w.total));
+  const barH = 128;
+  let tHtml = `<div style="display:flex;align-items:flex-end;gap:5px;height:${barH + 34}px;padding-top:8px;overflow-x:auto">`;
+  for (const w of weeks) {
+    tHtml += `<div style="display:flex;flex-direction:column;align-items:center;min-width:30px" title="${w.week}：共${w.total}节点"><div class="mut" style="font-size:9.5px;margin-bottom:2px">${w.total}</div><div style="width:20px;height:${barH}px;display:flex;flex-direction:column-reverse;border-radius:3px;overflow:hidden;background:#162033">`;
+    for (const d of doms) {
+      const c = (w.byDomain && w.byDomain[d.id]) || 0;
+      if (!c) continue;
+      const h = Math.max(1, Math.round(c / maxW * barH));
+      tHtml += `<div style="height:${h}px;background:${domColor.get(d.id)}" title="${w.week} ${d.name}：${c}节点"></div>`;
+    }
+    tHtml += `</div><div class="mut" style="font-size:9.5px;margin-top:4px">${esc(w.week.slice(5))}</div></div>`;
+  }
+  tHtml += `</div>`;
+  document.getElementById('trTime').innerHTML = tHtml;
+  document.getElementById('trLegend').innerHTML = doms.map((d) => `<span><i class="tr-sw" style="background:${domColor.get(d.id)}"></i>${esc(d.name)}</span>`).join('');
+}
 
 // ── 研究时间轴（2026-10-01）：横轴时间、实验/节点/子对话三类事件 ──
 let tlEvents = [];

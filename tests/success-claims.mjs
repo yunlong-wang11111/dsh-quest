@@ -37,9 +37,30 @@ const norm = (c) => ({ k: c.keywords.map((x) => x.what), a: c.artifacts.map((x) 
   const c = norm(parseSuccessClaims('训练完成且有 *.npz 产出'));
   s.check('无引号的关键词不当条件（避免误抓）', c.k.length === 0 && c.a.includes('*.npz'), JSON.stringify(c));
 }
+// 2026-12-02：白话里没加引号的完成标记（带连字符的也认）
+{
+  const a = norm(parseSuccessClaims('日志出现 VERIFY-INDEX-OK'));
+  s.check('白话里没加引号、带连字符的完成标记 → keyword', a.k.includes('VERIFY-INDEX-OK') && parseSuccessClaims('日志出现 VERIFY-INDEX-OK').total === 1, JSON.stringify(a));
+  const b = norm(parseSuccessClaims('日志尾含 BACKEND-DONE=3080 回来'));
+  s.check('"标记=数值"写法 → 只取标记本身', b.k.includes('BACKEND-DONE') && b.c.length === 0, JSON.stringify(b));
+  const c2 = norm(parseSuccessClaims('出现 A_DONE 或 B_DONE 都算'));
+  s.check('"A 或 B"二选一的白话不猜（保持原行为）', c2.k.length === 0, JSON.stringify(c2));
+  const d = norm(parseSuccessClaims('GPT-4 跑完 5 个 epoch'));
+  s.check('不像完成标记的大写词（GPT-4）不当关键词', d.k.length === 0, JSON.stringify(d));
+  const e = norm(parseSuccessClaims('产物落 OUT_READY.json'));
+  s.check('紧跟扩展名的是文件名（OUT_READY.json）→ 当产物、不当关键词', e.k.length === 0 && e.a.includes('OUT_READY.json'), JSON.stringify(e));
+}
 
 // ── 校验 ────────────────────────────────────────────────────────────────
 const ctx = (o = {}) => ({ tail: o.tail || '', artifacts: o.artifacts || [], metrics: o.metrics || {}, startMs: o.startMs ?? 1000, cwd: o.cwd });
+
+// 2026-12-02：没加引号的完成标记，校验时按关键词查日志尾
+{
+  const r = checkClaims(parseSuccessClaims('日志出现 VERIFY-INDEX-OK'), ctx({ tail: '核对 9974 个会话\nVERIFY-INDEX-OK\n' }));
+  s.check('没加引号的标记：日志尾有 → 通过', r.ok, JSON.stringify(r));
+  const r2 = checkClaims(parseSuccessClaims('日志出现 VERIFY-INDEX-OK'), ctx({ tail: '核对完成\n' }));
+  s.check('没加引号的标记：日志尾没有 → 不通过且指名道姓', !r2.ok && /VERIFY-INDEX-OK/.test(r2.failures[0]?.why || ''), JSON.stringify(r2));
+}
 
 // ── F2（2026-09-24）：带路径的产物判据直接 stat（cwd+相对路径）——子目录声明不再永远"未找到" ──
 {

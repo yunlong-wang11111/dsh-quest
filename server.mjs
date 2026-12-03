@@ -14,6 +14,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { exportSessionArchive } from './session-export.mjs';
+import { createSessionIndex, decodeDirName, isSubagentId } from './lib/session-index.mjs';
+import { buildTechRadar } from './lib/tech-radar.mjs';
 import { completeText, workerViaBackend, fixerViaBackend, describeBackends } from './backends.mjs';
 import { sendText, sendImage, notifyKind, isRetryable } from './notify.mjs';
 import { offerResume, markResumed } from './resume.mjs';
@@ -218,12 +220,13 @@ function buildState(wsKey) {
   const state = { nodes: {}, updated: new Date().toISOString() };
   try { state.plan = fs.readFileSync(path.join(dir, 'plan.md'), 'utf8'); } catch { state.plan = null; }
   try {
-    const lines = readLedgerLines(wsKey).filter(Boolean);
+    const lines = readLedgerEvents(wsKey).filter(Boolean);
     state.lineEvents = [];
+    let planEpoch = 0;   // 计划纪元：每建一次计划 +1；修复次数只认当前纪元（见下方 fix.attempt）
     const declaredIds = new Set();
     if (state.plan) { try { for (const n0 of parsePlan(state.plan).nodes) declaredIds.add(n0.id); } catch {} }
     for (const l of lines) {
-      let e; try { e = JSON.parse(l); } catch { continue; }
+      let e = l; if (!e) continue;
       if (!e.node) {
         state.lineEvents.push(e);
         // quest 自己的记账事件（line.quiet/line.concluded）不算"工作区活动"——否则静默通知
@@ -232,9 +235,12 @@ function buildState(wsKey) {
         // 与 fix.session 全是记账类事件，不该算"工作区还有活动"（notify.converge.worker 曾把
         // lastLineEventAt 永远顶新，静默判定死活不触发，quiet-signal/dsh-session-activity 双测抓出）。
         if (e.at && !/^(line\.quiet|line\.concluded|notify\.|fix\.)/.test(String(e.t))) state.lastLineEventAt = e.at;
-        if (e.t === 'plan.created' || e.t === 'plan.reloaded') {
-          for (const n2 of Object.values(state.nodes)) n2.fixCount = 0; // 新 plan = 新预算
-        }
+        // 新 plan = 新预算。2026-11-30 性能修复：原写法是在这里把**当时所有节点**遍历一遍清零
+        // fixCount——quick 单发每次都建计划（大账本里已有 3500+ 次），节点又多到 3600 个，
+        // 于是变成 3500×3600≈六百多万次循环。CPU 剖析实测它占 /api/status 总耗时的 90%。
+        // 改为"计划纪元"：这里只把纪元 +1，统计修复次数时只认当前纪元（见 fix.attempt 与收尾），
+        // 算出来的 fixCount 与原来逐一清零完全等价。
+        if (e.t === 'plan.created' || e.t === 'plan.reloaded') planEpoch += 1;
         // 收线留痕（/api/close-line）：控制台据此显示"这条线已收"，不必靠人去记
         if (e.t === 'plan.closed') { state.closedAt = e.at; state.closedReason = e.reason || ''; }
         continue;
@@ -255,7 +261,11 @@ function buildState(wsKey) {
       if (!n.endedAt && ['node.completed', 'node.failed', 'node.timeout', 'node.frozen', 'node.cancelled', 'node.skipped'].includes(e.t)) n.endedAt = e.at;
       if (e.t === 'node.rejudged') n.rejudgedAt = e.at;
       if (e.t === 'node.dispatched') { n.status = 'running'; n.jobId = e.jobId; n.pid = e.pid; n.logTs = e.logTs; n.startedAt = e.at; n.verdict = undefined; n.via = undefined; n.detail = undefined; n.summary = undefined; }
-      if (e.t === 'fix.attempt') { n.fixCount = (n.fixCount ?? 0) + 1; n.fixing = true; }
+      if (e.t === 'fix.attempt') {
+        // 修复次数按计划纪元计：跨过一次建计划就从 0 重新数（等价于原来"建计划时全体清零"）
+        if (n.fixEpoch !== planEpoch) { n.fixCount = 0; n.fixEpoch = planEpoch; }
+        n.fixCount += 1; n.fixing = true;
+      }
       if (e.t === 'fix.reported') { n.lastFix = e.changes; n.fixing = false; }
       if (e.t === 'fix.stopped') { n.fixing = false; n.fixStopped = e.reason; }
       if (e.t === 'node.preflight-failed') { n.status = 'failed'; n.verdict = 'preflight-failed'; n.detail = e.error; }
@@ -288,6 +298,9 @@ function buildState(wsKey) {
         if (e.success) n.success = e.success;
       }
     }
+    // 收尾：纪元落后于当前计划的节点，修复次数按 0 算（等价于原来被建计划事件清零）；
+    // fixEpoch 只是内部记账用，不往外露。
+    for (const n of Object.values(state.nodes)) { if (n.fixEpoch !== planEpoch) n.fixCount = 0; delete n.fixEpoch; }
   } catch {}
   return state;
 }
@@ -343,6 +356,37 @@ function readLedgerLines(wsKey) {
   const c2 = { size: st.size - Buffer.byteLength(held, 'utf8'), lines: c.lines.concat(add) };
   ledgerLinesCache.set(wsKey, c2);
   return c2.lines.slice();
+}
+
+/**
+ * 解析后的事件缓存（2026-11-30 性能修复）：账本只解析一次，之后只解析新增的行。
+ *
+ * 事故：单个大账本长到 6 万行后，/api/status 一次要 3.5 秒 CPU——buildState、writeProgress、
+ * buildSpawns、buildExternalTasks 等 17 处各自把整本账本 JSON.parse 一遍，一次查询新造几十万个
+ * 对象，进程堆到 800MB 后垃圾回收占了大头。期间事件循环被占死，别的请求全部排队。
+ * 现在 18 个调用点共用这一份解析结果：行数组长了只解析新增的行。
+ * 缓存失效条件：账本变小（截断/轮转/人工清理），或首行、缓存末行对不上（账本被整个换掉）。
+ * 返回数组副本，调用方随便 filter/slice，但不要改事件对象本身。
+ */
+const ledgerEventsCache = new Map(); // wsKey -> { size, first, last, events: [object|null] }
+function readLedgerEvents(wsKey) {
+  const lines = readLedgerLines(wsKey);
+  const size = ledgerLinesCache.get(wsKey)?.size ?? -1;
+  let c = ledgerEventsCache.get(wsKey);
+  const n = c ? c.events.length : 0;
+  const consistent = !!c && size >= c.size && lines.length >= n
+    && lines[0] === c.first && (n === 0 || lines[n - 1] === c.last);
+  if (!consistent) {
+    c = { size, first: lines[0], last: null, events: [] };
+    ledgerEventsCache.set(wsKey, c);
+  }
+  for (let i = c.events.length; i < lines.length; i++) {
+    let ev; try { ev = JSON.parse(lines[i]); } catch { ev = null; }   // 坏行记 null，语义同原先的 continue
+    c.events.push(ev);
+  }
+  c.size = size;
+  c.last = lines.length ? lines[lines.length - 1] : null;
+  return c.events.slice();
 }
 
 const events = []; // 内存事件环形（供 /api/events 拉取）
@@ -548,7 +592,9 @@ function judge(node, exitCode, runSec, logFile, startedAtMs = null, endedAtMs = 
   // 独立行）。通用词表覆盖不到各项目的标记惯例——10-21 的 89 个 no-output 假报里 32 个日志尾
   // 就带着这类标记。tailLc 已 toLowerCase，正则按小写写；标记后必须紧跟行尾/冒号/感叹号，
   // 排除 "xxx_ok but failed" 这类否定语境。
-  if (/(?:^|\n)[ \t]*[a-z][a-z0-9_]{2,40}_(?:ok|done|pass(?:ed)?|success)[ \t]*(?=[\r\n:!]|$)/.test(tailLc))
+  // 2026-12-01：标记后面允许跟 `n=1000 secs=1296` 这类 key=value 汇总（仍拒绝 "xxx_ok but failed"）。
+  //     此前要求标记后紧跟行尾，D3SEP_OK n=1000 … / DR_TRAIN_OK tag=dr1 … 两条实跑正常的节点被判 no-output。
+  if (/(?:^|\n)[ \t]*[a-z][a-z0-9_]{2,40}_(?:ok|done|pass(?:ed)?|success)(?=[ \t]*(?:[\r\n:!]|$)|[ \t]+[a-z0-9_]+=[^\s])/.test(tailLc))
     return { verdict: 'ok', via: 'finish-marker' };
   // WSL 节点的包装器会在日志尾写 EXIT_CODE:<n>——那是真实退出码，比「产物新鲜」更硬
   const ec = tailLc.match(/exit_code:\s*(\d+)/);
@@ -735,9 +781,10 @@ function nodeDisplayOrder(plan, state) {
   return order;
 }
 
-function writeProgress(wsKey) {
+function writeProgress(wsKey, stateIn) {
   try {
-    const state = buildState(wsKey);
+    // stateIn（2026-11-30）：调用方已经 buildState 过就直接复用，同一次请求里不再回放第二遍账本
+    const state = stateIn || buildState(wsKey);
     if (!state.plan) return;
     const plan = mergedPlanNodes(parsePlan(state.plan), state);
     const wsDir = plan.meta.workspace || '';
@@ -896,6 +943,15 @@ const uncToLinux = (p) => {
  * 才走 UNC。踩坑后果：cwd 为 /mnt/c/… 的 WSL 节点，产物扫描全空 → 误判"未找到产物/无输出"，
  * 断点续跑找不到存档、图片不推送、静态检查读不到脚本。
  */
+/** 2026-11-23 治"新会话落未分组"：DSH UI 按 cwd 字符串精确匹配工作区分组——
+ * quest 侧路径（plan/status JSON）全是正斜杠（如 E:/workspace/…），而工作区注册的是
+ * 原生反斜杠形态 ⇒ sessions.create 出来的会话（flip 新主对话/spawn/worker/fixer）
+ * 全部落"未分组"。建会话前统一转原生形态；仅用于 sessions.create，不动文件路径逻辑。 */
+const winCwd = (p) => {
+  const s = String(p ?? '');
+  return /^[a-zA-Z]:[\\/]/.test(s) ? s.replace(/\//g, '\\') : s;
+};
+
 const hostPathFor = (linuxPath) => {
   const s = String(linuxPath || '');
   // 2026-09-16 修复：Windows 盘符/UNC 路径直接原样返回。之前会落进 wslUnc 拼成
@@ -957,7 +1013,7 @@ const activeJobs = new Map();
 function workerSessionsOf(wsKey) {
   const out = new Set();
   try {
-    for (const ev of readLedgerLines(wsKey)) {
+    for (const ev of readLedgerEvents(wsKey)) {
       if (ev.t === 'worker.session' && ev.sessionId) out.add(String(ev.sessionId));
     }
   } catch {}
@@ -1285,15 +1341,17 @@ function addSessionToWorkspaceGroup(wsPath, sessionId) {
 function questSpawnedSids(wsKey) {
   const out = new Set();
   try {
-    const raw = readLedgerLines(wsKey);
+    const raw = readLedgerEvents(wsKey);
     for (const l of raw) {
-      let ev; try { ev = JSON.parse(l); } catch { continue; }
+      let ev = l; if (!ev) continue;
       // 只认 worker/fixer 的出生证明。不能放宽到 notify.converge* 通配——旧版（≤0.6.0）的
       // notify.converge 事件把 sessionId 记成**被通知的主对话**（2026-09-16 的 566db392 就这么
       // 被拉黑的），通配收集会把主对话永久标成自建会话：定向层拒收它、兜底层跳过它，
       // 上报永远散弹进子会话（2026-09-19 复盘：4 次上报 4 个子会话）。
       // spawn.created（2026-09-22 quest_spawn 派的子对话）同属 quest 自建——它们不该成为兜底目标。
-      if (ev.sessionId && (ev.t === 'notify.converge.worker' || String(ev.t).startsWith('fix.') || ev.t === 'spawn.created')) out.add(String(ev.sessionId));
+      // 2026-12-02 补 worker.session：节点收尾会话（2026-10-17 起有出生登记）是一次性的只读总结代理，
+      // 投给它的上报只会换来一段总结、无人处理——同样不能当兜底目标。
+      if (ev.sessionId && (ev.t === 'notify.converge.worker' || ev.t === 'worker.session' || String(ev.t).startsWith('fix.') || ev.t === 'spawn.created')) out.add(String(ev.sessionId));
     }
   } catch {}
   return out;
@@ -1311,9 +1369,9 @@ function questSpawnedSids(wsKey) {
 function buildSpawns(wsKey) {
   const list = [];
   try {
-    const raw = readLedgerLines(wsKey);
+    const raw = readLedgerEvents(wsKey);
     for (const l of raw) {
-      let ev; try { ev = JSON.parse(l); } catch { continue; }
+      let ev = l; if (!ev) continue;
       if (ev.t === 'spawn.created') {
         list.push({
           spawnId: String(ev.spawnId || ''), sessionId: String(ev.sessionId || ''),
@@ -1348,9 +1406,9 @@ function activeSpawnOf(wsKey, sessionId) {
 function buildExternalTasks(wsKey) {
   const byId = new Map();
   try {
-    const raw = readLedgerLines(wsKey);
+    const raw = readLedgerEvents(wsKey);
     for (const l of raw) {
-      let ev; try { ev = JSON.parse(l); } catch { continue; }
+      let ev = l; if (!ev) continue;
       if (ev.t !== 'external.tracked' || !ev.taskId) continue;
       const cur = byId.get(ev.taskId) || { taskId: ev.taskId, source: 'external', status: 'running', title: '', note: '', at: 0 };
       if (ev.title) cur.title = String(ev.title);
@@ -1383,10 +1441,9 @@ async function sweepSpawns() {
     for (const s of active) {
       if (!s.sessionId) continue;
       try {
-        const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
-        const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-        const list = await api.sessions.list({});
-        const sess = (list.result?.value?.items || []).find((x) => String(x.sessionId) === String(s.sessionId));
+        // 2026-12-01：全量 session/list 要 35s（近万会话），原 30s 超时必中止 ⇒ 超期催报一直失效。
+        // 2026-12-02：只读巡检刷好的快照，不等刷新——巡检里任何一处等列表都会拖慢整轮（含静默判定）。
+        const sess = (dshSessCache.items || []).find((x) => String(x.sessionId) === String(s.sessionId));
         if (sess && !sess.running) {
           // 会话空闲;再看最近更新是否超过 30 分钟
           const idleMs = Date.now() - (sess.updatedAt || 0);
@@ -1426,12 +1483,12 @@ async function reviveStaleEscalations(wsKey) {
   const H = Number.isFinite(hr) && hr >= 0 ? hr : 6;
   if (!(H > 0)) return;
   let raw;
-  try { raw = readLedgerLines(wsKey); } catch { return; }
+  try { raw = readLedgerEvents(wsKey); } catch { return; }
   const escalated = [];   // {node, sessionId, at}
   const revived = new Set();
   let revivedTotal = 0;
   for (const l of raw) {
-    let ev; try { ev = JSON.parse(l); } catch { continue; }
+    let ev = l; if (!ev) continue;
     if (ev.t === 'notify.escalate' && ev.node && !ev.error) escalated.push({ node: String(ev.node), sessionId: String(ev.sessionId || ''), at: tsOf(ev.at) });
     if (ev.t === 'notify.escalate-revived' && ev.origKey) { revived.add(String(ev.origKey)); revivedTotal++; }
   }
@@ -1450,13 +1507,8 @@ async function reviveStaleEscalations(wsKey) {
   if (!target) {
     try {
       const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
-      const api = new NodeApiClient(CFG.dshBaseUrl, 20000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-      const lr = await api.sessions.list({});
-      let wsPath = ''; try { wsPath = parsePlan(state.plan || '').meta?.workspace || ''; } catch {}
-      let key; try { key = wsKeyOf(wsPath); } catch { key = ''; }
-      const spawned = questSpawnedSids(wsKey);
-      const mine = (lr.result.value?.items ?? []).filter((x) => { try { return key && wsKeyOf(String(x.cwd ?? '')) === key && !spawned.has(String(x.sessionId)); } catch { return false; } });
-      target = String(mine.reduce((a, c) => (Number(c.updatedAt || 0) >= Number(a.updatedAt || 0) ? c : a), mine[0] ?? { sessionId: '' }).sessionId) || '';
+      // 2026-12-02：先读工作区会话索引（读目录，毫秒级）；索引里这个工作区一个会话都没有时才用全量列表复核
+      target = await pickFallbackSessionAsync(wsKey, questSpawnedSids(wsKey));
     } catch {}
   }
   for (const x of stillBad.slice(0, 3)) {   // 一轮最多复活 3 条，防风暴补炸
@@ -1491,75 +1543,87 @@ async function maybeNotifyFailure(wsKey, node, j, summary) {
   // 冷却只防"兜底启发式"的轰炸，不防点名回执。
   let by = '';
   try {
-    const raw = readLedgerLines(wsKey);
+    const raw = readLedgerEvents(wsKey);
     for (let i = raw.length - 1; i >= 0; i--) {
-      let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+      let ev = raw[i]; if (!ev) continue;
       if (ev.t === 'notify.escalate') { lastEscAt = tsOf(ev.at); break; }
     }
     for (let i = raw.length - 1; i >= 0; i--) {
-      let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+      let ev = raw[i]; if (!ev) continue;
       if (ev.node === node.id && (ev.t === 'node.dispatched' || ev.t === 'quick.dispatched') && ev.dispatchedBy) { by = String(ev.dispatchedBy); break; }
     }
   } catch {}
   if (!by && lastEscAt && Date.now() - lastEscAt < cooldownMs) return;   // 冷却内（仅兜底路径）：这批失败靠 QQ/收敛汇报兜底
-  const st = buildState(wsKey);
-  const wsPath = (() => { try { return parsePlan(st.plan || '').meta?.workspace || ''; } catch { return ''; } })();
+  // 2026-12-01 修（主对话收不到失败上报的直接原因）：这里原本第一步就 session/list 全量拉会话，
+  // 30s 超时。DSH 会话涨到近万个后这一步要 35s，必被中止；而中止走的是最外层 catch——只记一条
+  // error 事件，既不退回登记主对话直投，也不重试；死信复活又只认"投递成功"的事件 ⇒ 永久丢失
+  // （近 7 天 536 条失败上报丢了 245 条，242 条是这一种）。改法：
+  //   ① 有明确目标（账本里的派发者 / 登记主对话）时不等列表，直接投；
+  //   ② 只有目标不明才去拉列表，且走共享缓存 + 120s 超时（listSessionsCached）；
+  //   ③ 整体失败按 30s / 120s 重试两次，仍失败才落 error（带 retries）。
+  const spawned = questSpawnedSids(wsKey);
+  const mainSid = String(loadConvergeState()[wsKey]?.mainSessionId || '');
+  const text = [
+    `❌【失败上报】节点 ${node.id} 判定 ${j.verdict}（${j.via || '无判定路径'}）${runSecText(j)}`,
+    String(summary || j.detail || '').slice(0, 200) || '（无摘要）',
+    '详情：quest_log 读该节点日志尾；判据/产物情况见 quest_status。',
+    by ? '你是本节点的派发者：定位修复后 quest_dispatch 重派。' : '如果你是派发者：定位修复后 quest_dispatch 重派；与本线无关请忽略本消息。',
+  ].join('\n');
+  const sent = (sid, via) => {
+    queueReceiptPrompt(wsKey, sid, text);
+    appendEvent(wsKey, { t: 'notify.escalate', node: node.id, verdict: j.verdict, sessionId: sid, via, dispatchedBy: by || undefined });
+    log(`notify.escalate ${wsKey}: ${node.id} → ${sid}（${via}）`);
+  };
   try {
-    const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
-    const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-    // 目标：本工作区最新会话（queue；没有则放弃——不值得为一条失败上报新开会话）
-    const lr = await api.sessions.list({});
-    // 2026-09-24 修（piml cmp3 失败通知丢失）：list 失败/空列表原先**静默 return**——无账本痕迹、
-    // 无重试,DSH 一次抖动 = 失败上报永久丢失（主对话不知道任务死了）。现在:①list 失败直接退回
-    // converge-state 登记的主对话（这条路不依赖 list）;②仍投不出去就落带 error 的 notify.escalate
-    // ——reviveStaleEscalations 会按 6h 兜底复活,不再无声。
-    if (!lr.result.ok) {
-      const mainFallback = String(loadConvergeState()[wsKey]?.mainSessionId || '');
-      if (!mainFallback) { appendEvent(wsKey, { t: 'notify.escalate', node: node.id, error: `DSH 列表查询失败且无登记主对话:${String(lr.result.error || '').slice(0, 80)}` }); return; }
-      try {
-        await api.sessions.prompt({ sessionId: mainFallback, mode: 'queue', content: [{ type: 'text', text: `❌【失败上报·降级直投】节点 ${node.id} 判定 ${j.verdict}（${j.via}）。${summary ? '\n' + String(summary).slice(0, 300) : ''}\n（DSH 列表查询失败，按登记主对话直投；定位修复后 quest_dispatch 重派）` + roleTail(wsKey, mainFallback) }] });
-        appendEvent(wsKey, { t: 'notify.escalate', node: node.id, sessionId: mainFallback, via: 'main-fallback-listfail' });
+    // 直投候选：派发者 > 登记主对话（都不依赖 session/list）
+    const direct = [];
+    if (by && String(by).startsWith('session-')) direct.push({ sid: String(by), via: 'dispatcher-direct' });
+    if (mainSid && mainSid.startsWith('session-') && !spawned.has(mainSid) && mainSid !== String(by || '')) direct.push({ sid: mainSid, via: 'main-direct' });
+    // 2026-12-02：目标校验与兜底都改读工作区会话索引（读目录，毫秒级），不再等全量列表。
+    //   校验只看"会话还在不在"，不看它属于哪个工作区——谁署名回执给谁：派发者可能是来串门的别区主对话，
+    //   也可能是 cwd 不在工作区根目录的会话，投给署名者永远是对的。
+    const idx = dshIndex.sessions(wsKey);
+    const exists = (sid) => idx.some((x) => x.sessionId === sid) || !!dshIndex.dirOfSession(sid);
+    const hit = direct.find((d) => exists(d.sid));
+    if (hit) { sent(hit.sid, `${hit.via}（索引校验）`); return; }
+    const fallback = pickFallbackSession(wsKey, spawned);
+    if (fallback) { sent(fallback, 'latest-session（索引）'); return; }
+    if (!idx.length) {
+      // 索引里这个工作区一个会话都没有。多半是它真没有会话（比如只在 ZCode 里干活的工作区）；但也可能是索引
+      // 不认识 DSH 的会话根（配置的目录和 DSH 实际存盘的位置不一致）——用全量列表复核一次，别把"没有"当定论。
+      // 复核先用现成快照；快照里也没有本工作区的会话时强制刷新一次再定论（服务刚启动时刷的快照可能是空的），
+      // 同一工作区 5 分钟内不重复强制刷新（见 listSessionsForWsKey）。索引有结果时根本走不到这里。
+      const mine = await listSessionsForWsKey(wsKey, direct.map((d) => d.sid));
+      if (mine) {
+        // 署名派发者 > 登记主对话（与索引分支、原逻辑同一优先级）：派发者若在这个工作区的列表里，点名回它
+        const hitL = direct.find((d) => mine.some((x) => String(x.sessionId) === d.sid));
+        if (hitL) { sent(hitL.sid, `${hitL.via}（列表校验）`); return; }
+        const cand = mine.filter((x) => !spawned.has(String(x.sessionId)) && !isSubagentId(x.sessionId));
+        if (cand.length) { sent(String(cand.reduce((p, q) => (Number(q.updatedAt || 0) >= Number(p.updatedAt || 0) ? q : p), cand[0]).sessionId), 'latest-session（列表）'); return; }
+        if (direct.length) { sent(direct[0].sid, `${direct[0].via}（会话目录与列表里都找不到，直投）`); return; }
+        appendEvent(wsKey, { t: 'notify.escalate', node: node.id, error: `本工作区没有能收消息的会话（索引 0 个，列表里 ${mine.length} 个，均为 quest 自建或子代理）` });
         return;
-      } catch (e) { appendEvent(wsKey, { t: 'notify.escalate', node: node.id, error: `直投也失败:${String(e?.message || e).slice(0, 80)}` }); return; }
-    }
-    let key; try { key = wsKeyOf(wsPath); } catch { key = ''; }
-    const mine = (lr.result.value?.items ?? []).filter((x) => { try { return wsKeyOf(String(x.cwd ?? '')) === key; } catch { return false; } });
-    if (!mine.length) { appendEvent(wsKey, { t: 'notify.escalate', node: node.id, error: '本工作区在 DSH 无可见会话（列表空）' }); return; }
-    // 定向优先级（2026-09-16 防双重修改）：①账本里记录的派发者会话（点名回它——派发者若是子对话，
-    // 也只回它，绝不扩散到主对话）；②没有记录（旧节点/插件未升级）才退回"最新会话"启发式。
-    // （by 已在冷却判断前扫出——见上。）
-    let sid = by;
-    if (!sid || !mine.some((x) => String(x.sessionId) === sid)) {
-      // 定向优先级（2026-09-18 补主对话层）：派发者 > 主对话（converge 指定/翻页接班）> 最新非自建。
-      // 洞（当日实测）：主对话把活儿派给子会话后，"最新会话"几乎永远是某个子会话——
-      // 一天 6 次失败上报散进 6 个不同子会话，主对话一次都收不到。收敛/死信复活早有主对话
-      // 定向层，唯独这条链没有；对齐之。
-      const spawned = questSpawnedSids(wsKey);
-      const mainSid = loadConvergeState()[wsKey]?.mainSessionId || '';
-      if (mainSid && !spawned.has(mainSid) && mine.some((x) => String(x.sessionId) === mainSid)) {
-        sid = mainSid;
-      } else {
-        // 2026-09-18 堵洞：回退"最新会话"时排除 quest 自建会话（收尾 worker 等）——
-        // 它们是最新会话的概率极高（收敛后紧接着就是失败判定），且干完永不再醒 = 死信。
-        const cand = mine.filter((x) => !spawned.has(String(x.sessionId)));
-        if (!cand.length) { log(`notify.escalate ${wsKey}: ${node.id} 本工作区只剩 quest 自建会话，放弃上报（防死信；QQ/收敛汇报兜底）`); return; }
-        sid = String(cand.reduce((a, c) => (Number(c.updatedAt || 0) >= Number(a.updatedAt || 0) ? c : a), cand[0]).sessionId);
       }
     }
-    // 2026-10-08 三件套之一：失败上报同走合并窗口
-    queueReceiptPrompt(wsKey, sid, [
-      `❌【失败上报】节点 ${node.id} 判定 ${j.verdict}（${j.via || '无判定路径'}）${runSecText(j)}`,
-      String(summary || j.detail || '').slice(0, 200) || '（无摘要）',
-      '详情：quest_log 读该节点日志尾；判据/产物情况见 quest_status。',
-      by ? '你是本节点的派发者：定位修复后 quest_dispatch 重派。' : '如果你是派发者：定位修复后 quest_dispatch 重派；与本线无关请忽略本消息。',
-    ].join('\n'));
-    appendEvent(wsKey, { t: 'notify.escalate', node: node.id, verdict: j.verdict, sessionId: sid, dispatchedBy: by || undefined });
-    log(`notify.escalate ${wsKey}: ${node.id} → ${sid}`);
+    if (direct.length) { sent(direct[0].sid, `${direct[0].via}（会话目录里找不到，直投）`); return; }   // 索引说没有也别丢：直投一次，投不出去会有 receipt-failed 留痕
+    appendEvent(wsKey, { t: 'notify.escalate', node: node.id, error: '本工作区没有能收消息的会话；session/list 也不可用（超时或异常），无法复核' });
   } catch (e) {
-    appendEvent(wsKey, { t: 'notify.escalate', node: node.id, error: String(e?.message || e).slice(0, 140) });
+    const rk = `${wsKey}|${node.id}`;
+    const n = escalateRetry.get(rk) || 0;
+    if (n < 2) {
+      escalateRetry.set(rk, n + 1);
+      const delay = n === 0 ? 30000 : 120000;
+      appendEvent(wsKey, { t: 'notify.escalate-retry', node: node.id, attempt: n + 1, delayMs: delay, error: String(e?.message || e).slice(0, 140) });
+      log(`notify.escalate 失败，${Math.round(delay / 1000)}s 后重试（第 ${n + 1} 次）:`, e?.message);
+      setTimeout(() => { maybeNotifyFailure(wsKey, node, j, summary).catch(() => {}); }, delay);
+      return;
+    }
+    escalateRetry.delete(rk);
+    appendEvent(wsKey, { t: 'notify.escalate', node: node.id, error: String(e?.message || e).slice(0, 140), retries: 2 });
     log('notify.escalate 失败:', e?.message);
   }
 }
+const escalateRetry = new Map();   // `${wsKey}|${node.id}` -> 已重试次数
 const runSecText = (j) => (j.runSec != null ? ` · 跑了 ${Math.round(j.runSec)}s` : '');
 
 /** 成功回执（2026-09-19 署名回执制）：节点完成 → 一行短讯队列给署名派发者。
@@ -1582,8 +1646,8 @@ function roleTail(wsKey, sid) {
 async function pushProgressToDispatcher(wsKey, node, text) {
   let by = '';
   try {
-    const raw = readLedgerLines(wsKey);
-    for (let i = raw.length - 1; i >= 0; i--) { let ev; try { ev = JSON.parse(raw[i]); } catch { continue; } if (ev.node === node.id && (ev.t === 'node.dispatched' || ev.t === 'quick.dispatched') && ev.dispatchedBy) { by = String(ev.dispatchedBy); break; } }
+    const raw = readLedgerEvents(wsKey);
+    for (let i = raw.length - 1; i >= 0; i--) { let ev = raw[i]; if (!ev) continue; if (ev.node === node.id && (ev.t === 'node.dispatched' || ev.t === 'quick.dispatched') && ev.dispatchedBy) { by = String(ev.dispatchedBy); break; } }
   } catch {}
   if (!by) return false;
   try {
@@ -1628,12 +1692,31 @@ function queueReceiptPrompt(wsKey, sid, line) {
   if (!b.timer) b.timer = setTimeout(() => { flushReceipts(key).catch(() => {}); }, win * 1000);
   if (b.items.length >= 12) flushReceipts(key).catch(() => {});
 }
+/** 投一条排队消息到会话（2026-12-01）：传输失败/超时按 10s、40s 重试两次；DSH 返回 result.ok=false
+ *  （如会话已不存在）不重试——重试也没用。最终失败落 notify.receipt-failed 账本事件（此前只打一行日志，丢了无痕）。 */
+async function promptWithRetry(wsKey, sid, text, label) {
+  let lastErr;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
+      const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
+      const resp = await api.sessions.prompt({ sessionId: sid, mode: 'queue', content: [{ type: 'text', text }] });
+      if (resp?.result?.ok === false) {
+        lastErr = new Error(`DSH 拒收: ${JSON.stringify(resp.result.error ?? {}).slice(0, 140)}`);
+        break;
+      }
+      return true;
+    } catch (e) {
+      lastErr = e;
+      if (i < 2) await new Promise((r) => setTimeout(r, [10000, 40000][i]));
+    }
+  }
+  try { appendEvent(wsKey, { t: 'notify.receipt-failed', sessionId: sid, error: String(lastErr?.message || lastErr).slice(0, 140), head: String(text).split('\n')[0].slice(0, 120) }); } catch {}
+  log(`${label}投递失败:`, lastErr?.message);
+  return false;
+}
 async function flushSingleReceipt(wsKey, sid, line) {
-  try {
-    const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
-    const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-    await api.sessions.prompt({ sessionId: sid, mode: 'queue', content: [{ type: 'text', text: line + roleTail(wsKey, sid) }] });
-  } catch (e) { log('回执直发失败:', e?.message); }
+  await promptWithRetry(wsKey, sid, line + roleTail(wsKey, sid), '回执直发');
 }
 async function flushReceipts(key) {
   const b = receiptBuf.get(key);
@@ -1660,11 +1743,7 @@ async function flushReceipts(key) {
       + '\n详情：quest_log 读各节点日志尾；全景 quest_status。';
   }
   text += roleTail(wsKey, sid);
-  try {
-    const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
-    const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-    await api.sessions.prompt({ sessionId: sid, mode: 'queue', content: [{ type: 'text', text }] });
-  } catch (e) { log('回执合并投递失败:', e?.message); }
+  await promptWithRetry(wsKey, sid, text, '回执合并投递');
 }
 
 // ── 同脚本并发锁（2026-10-08 三件套之三）────────────────────────────────────
@@ -1697,11 +1776,11 @@ function startupStrike(wsKey, node) {
   const pref = String(node.id || '').slice(0, String(node.id || '').lastIndexOf('-'));
   if (!pref) return null;
   let raw;
-  try { raw = readLedgerLines(wsKey); } catch { return null; }
+  try { raw = readLedgerEvents(wsKey); } catch { return null; }
   let strikes = 0; let lastWhy = '';
   const cutoff = Date.now() - WIN;
   for (let i = raw.length - 1; i >= 0 && i >= raw.length - 4000; i--) {
-    let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+    let ev = raw[i]; if (!ev) continue;
     const at = Date.parse(ev.at || '') || 0;
     if (at && at < cutoff) break;                       // 倒扫出窗口即停
     if (!ev.node || !String(ev.node).startsWith(pref)) continue;
@@ -1743,9 +1822,9 @@ async function maybeNotifyReceipt(wsKey, nodeId, runSec, summary) {
   let isQuick = false;
   let isExplicit = false;
   try {
-    const raw = readLedgerLines(wsKey);
+    const raw = readLedgerEvents(wsKey);
     for (let i = raw.length - 1; i >= 0; i--) {
-      let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+      let ev = raw[i]; if (!ev) continue;
       if (ev.node !== nodeId) continue;
       if (ev.t === 'quick.dispatched') isQuick = true;                  // 单发任务（人/会话主动派）
       if (ev.t === 'node.dispatched' && ev.explicit) isExplicit = true; // 手工派 plan 节点（/api/dispatch，含 QQ /q派发）
@@ -1869,10 +1948,10 @@ async function finishNode(wsKey, node, j, _code, runSec, startedAt = Date.now() 
       log('fixer 异常:', e?.message);
       let repairConcluded = false;
       try {
-        const raw = readLedgerLines(wsKey);
+        const raw = readLedgerEvents(wsKey);
         let lastAttempt = -1;
         for (let i = 0; i < raw.length; i++) {
-          let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+          let ev = raw[i]; if (!ev) continue;
           if (ev.node !== node.id) continue;
           if (ev.t === 'fix.attempt') lastAttempt = i;
           if (ev.t === 'fix.reported' && i > lastAttempt) { repairConcluded = true; break; }
@@ -2127,7 +2206,7 @@ async function runFixer(wsKey, node, j, diagnosis) {
   // 2026-10-17 双修护栏：告知原派发者"自动修复已启动"——防它收到失败回执后自己重派、与 fixer 双修同一节点
   try {
     let fixBy = '';
-    for (const ev of readLedgerLines(wsKey)) {
+    for (const ev of readLedgerEvents(wsKey)) {
       if ((ev.t === 'quick.dispatched' || ev.t === 'node.dispatched') && ev.node === node.id && ev.dispatchedBy) {
         fixBy = String(ev.dispatchedBy);
         if (ev.t === 'quick.dispatched') break;
@@ -2141,7 +2220,7 @@ async function runFixer(wsKey, node, j, diagnosis) {
   const { createTurnCollector } = await import('./lib/dsh-client-v2.mjs');
   let sessionId = null;
   try {
-    const created = await api.sessions.create({ cwd: node.cwd || os.homedir(), agentPreset: CFG.fixerPreset || 'quest-fixer' });
+    const created = await api.sessions.create({ cwd: winCwd(node.cwd || os.homedir()), agentPreset: CFG.fixerPreset || 'quest-fixer' });
     if (!created.result.ok) throw new Error(JSON.stringify(created.result.error).slice(0, 120));
     sessionId = created.result.value.sessionId;
     activeWorkers.add(sessionId);
@@ -2283,7 +2362,9 @@ async function refreshDshSessions() {
     const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
     // 2026-10-09 修（dsh:null 全天 + 自动收单瘫痪根因）：会话总数涨到 3483 后，
     // sessions.list 响应跨过 8s 线——探测天天超时。8s→30s（桥同款 20s 都活着，留足余量）。
-    const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
+    // 2026-12-01 再修：会话涨到近万个，实测 list 要 35s，30s 又被跨过（失败上报 46% 丢失的根因）。
+    // 30s→120s，并让所有调用方共用这一份快照（listSessionsCached），别各拉各的。
+    const api = new NodeApiClient(CFG.dshBaseUrl, 120000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
     const resp = await api.sessions.list({});
     const items = resp?.result?.value?.items ?? [];
     dshSessCache = { at: Date.now(), items: Array.isArray(items) ? items : [] };
@@ -2292,6 +2373,87 @@ async function refreshDshSessions() {
     log('会话探测失败（按"不知道"处理）:', e?.message);
   }
   return dshSessCache.items;
+}
+
+/** 共享的会话列表快照（2026-12-01）：maxAgeMs 内有快照直接用；否则发起一次刷新，并发调用方共用同一个在途请求。
+ *  返回 items 数组；拉取失败返回 null（refreshDshSessions 失败时 items 置 null）。 */
+let dshListInflight = null;
+async function listSessionsCached(maxAgeMs = 60000) {
+  if (dshSessCache.items && Date.now() - dshSessCache.at < maxAgeMs) return dshSessCache.items;
+  if (!dshListInflight) dshListInflight = refreshDshSessions().finally(() => { dshListInflight = null; });
+  return dshListInflight;
+}
+
+// ── 工作区会话索引（2026-12-02）──────────────────────────────────────────────────────
+// DSH 按项目目录分目录存会话，目录名可由工作区路径算出（规则与核对记录见 lib/session-index.mjs）：
+// "本工作区有哪些会话、谁最新"读一个目录就有（最大的工作区约 300 ms），不必等全量 session/list（35 秒起，随会话数线性变慢）。
+// 仍需走 session/list 的只剩：running 状态、标题、父子关系（dshActivity / sweepSpawns / sessionLabel）。
+const dshIndex = createSessionIndex({ dshHome: () => CFG.dshHome, wsKeyOf, log });
+
+/** 兜底收件人：本工作区最新一个"能收消息的"会话——排除 quest 自建会话与 DSH 原生子代理。只读会话目录。 */
+function pickFallbackSession(wsKey, spawned) {
+  const skip = spawned || questSpawnedSids(wsKey);
+  const cand = dshIndex.sessions(wsKey).filter((x) => !x.sub && x.sessionId.startsWith('session-') && !skip.has(x.sessionId));
+  return cand.length ? String(cand[0].sessionId) : '';
+}
+
+const wsListRecheck = new Map();   // wsKey -> 上次"快照里也没有本工作区会话、于是强制刷新"的时间
+
+/** 索引为空时的复核：取 DSH 全量列表里属于本工作区的会话。
+ *  快照（巡检每轮刷）最多旧一个巡检周期，不能无条件当真：
+ *   - 要核对具体会话（mustContain：派发者 / 主对话的 id）时，快照里没有它们就强制刷新一次——否则会误以为
+ *     "派发者不在本工作区"，退而投给最新会话（沙盒回归里就这样把上报投错过人）；
+ *   - 不核对具体会话时，快照里一个本工作区会话都没有也强制刷新一次（服务刚启动时刷的快照可能是空的），
+ *     同一工作区 5 分钟内不重复——免得没有会话的工作区每失败一次就让 DSH 算一遍全量列表。
+ *  返回 null = 列表不可用。 */
+async function listSessionsForWsKey(wsKey, mustContain = []) {
+  const byWs = (x) => { try { return wsKeyOf(String(x.cwd ?? '')) === wsKey; } catch { return false; } };
+  const now = Date.now();
+  const snap = dshSessCache.items && now - dshSessCache.at < 10 * 60 * 1000 ? dshSessCache.items.filter(byWs) : null;
+  const want = mustContain.map(String).filter(Boolean);
+  const snapOk = !!snap && (want.length
+    ? want.some((id) => snap.some((x) => String(x.sessionId) === id))
+    : snap.length > 0 || now - (wsListRecheck.get(wsKey) || 0) < 5 * 60 * 1000);
+  if (snapOk) return snap;
+  wsListRecheck.set(wsKey, now);
+  const items = await listSessionsCached(0);
+  return items ? items.filter(byWs) : null;
+}
+
+/** 同上的异步版：索引里这个工作区一个会话都没有时，用全量列表快照复核（10 分钟内的现成快照，通常不等）——
+ *  与失败上报的口径一致：可能是真没有会话，也可能是索引不认识 DSH 的会话根。 */
+async function pickFallbackSessionAsync(wsKey, spawned) {
+  const sync = pickFallbackSession(wsKey, spawned);
+  if (sync || dshIndex.sessions(wsKey).length) return sync;
+  const mine = await listSessionsForWsKey(wsKey);
+  if (!mine) return '';
+  const skip = spawned || questSpawnedSids(wsKey);
+  const cand = mine.filter((x) => !skip.has(String(x.sessionId)) && !isSubagentId(x.sessionId));
+  return cand.length ? String(cand.reduce((p, q) => (Number(q.updatedAt || 0) >= Number(p.updatedAt || 0) ? q : p), cand[0]).sessionId) : '';
+}
+
+/** 某工作区路径下的全部会话（最新在前）：读会话目录索引；索引里一个都没有时用全量列表快照复核
+ *  （可能是真没有，也可能是索引不认识 DSH 的会话根——复核通常不等，巡检每轮都刷快照）。 */
+async function pickWorkspaceSessions(wsPath) {
+  const key = wsKeyOf(wsPath);
+  const indexed = dshIndex.sessions(key);
+  if (indexed.length) return indexed;
+  return ((await listSessionsForWsKey(key)) || [])
+    .map((it) => ({ sessionId: String(it.sessionId), updatedAt: Number(it.updatedAt || 0), sizeBytes: 0, dshDir: '', sub: !String(it.sessionId).startsWith('session-') }))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** quest 自建的"一次性"会话：节点收尾、收尾总结、修复会话——不含 quest_spawn 的子对话（那是真对话）。导出旧会话时跳过它们。 */
+function questEphemeralSids(wsKey) {
+  const out = new Set();
+  try {
+    for (const ev of readLedgerEvents(wsKey)) {
+      if (!ev?.sessionId) continue;
+      if (ev.t === 'notify.converge.worker' || ev.t === 'worker.session' || String(ev.t).startsWith('fix.')) out.add(String(ev.sessionId));
+      if (ev.t === 'spawn.created') out.delete(String(ev.sessionId));
+    }
+  } catch {}
+  return out;
 }
 
 /** 读缓存并折算成某工作区的会话活跃度（同步、零 IO）。 */
@@ -2417,7 +2579,10 @@ function lineActivity(state) {
  */
 const CONVERGE_STATE_FILE = () => path.join(HOMEOverride, 'converge-state.json');
 /** 键规范化：折叠所有非 [\w-] 字符（逗号/引号/空格等手滑都会造出"近似键"）。 */
-function _wsKeyNorm(k) { return String(k).replace(/[^\w-]/g, '-'); }
+// 2026-11-13 终修（"中文工作区互抢主对话注册"根因）：JS 的 \w 不含中文——原 norm 把每个
+// 汉字折叠成 '-'，两个同字数中文目录（如 E-项目甲乙 与 E-课题丙丁）norm 相同 = 被判"近似键"互相覆盖
+// 注册（跨工作区注册污染，中文区反复"主对话偏移"实锤）。中文纳入规范字符，各归各。
+function _wsKeyNorm(k) { return String(k).replace(/[^\w一-鿿-]/g, '-'); }
 /** 键的"规范度"：越干净越优先当主键（无异常字符 > 异常字符少 > 字典序，保证确定性）。 */
 function _wsKeyCleanliness(k) {
   const bad = (String(k).match(/[^\w-]/g) || []).length;
@@ -2445,6 +2610,14 @@ function loadConvergeState() {
       const main = keys.slice().sort((a, b) => _wsKeyCleanliness(b).localeCompare(_wsKeyCleanliness(a)))[0];
       for (const k of keys) {
         if (k === main) continue;
+        // 2026-11-13 修合并方向（学术前沿区反复"主对话偏移"根因）：原实现主键无条件覆盖别名，
+        // 新会话注册若落在近似键上会被旧注册顶掉=每次折叠弹回旧主对话。换届语义=后来者接管：
+        // 别名上的注册更新（mainAt 更新）时，先把它的 mainSessionId 合并进主键，再别名同引用。
+        const newer = st[k]?.mainAt && (!st[main]?.mainAt || String(st[k].mainAt) > String(st[main].mainAt));
+        if (newer) {
+          st[main] = { ...st[main], mainSessionId: st[k].mainSessionId, mainAt: st[k].mainAt };
+          log(`↻ 近似键折叠: "${k}" 的注册更新（${String(st[k].mainSessionId).slice(8, 16)}…），已按换届语义合并进主键 "${main}"`);
+        }
         if (JSON.stringify(st[k]) !== JSON.stringify(st[main])) { dirty = true; dirtyMain = main; }
         st[k] = st[main];            // 别名 = 主键同引用：之后无论用哪个键读写都是同一份
         log(`⚠️ converge-state 近似键折叠: "${k}" → 主键 "${main}"（ws 传参曾带手滑字符）`);
@@ -2472,9 +2645,9 @@ function resolveWsPath(wsKey, fallback = '') {
     if (w && String(w).trim()) return String(w).trim();
   } catch {}
   try {
-    const raw = readLedgerLines(wsKey);
+    const raw = readLedgerEvents(wsKey);
     for (let i = raw.length - 1; i >= 0; i--) {
-      let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+      let ev = raw[i]; if (!ev) continue;
       const c = ev.cwd || ev.workspace;
       if ((ev.t === 'quick.dispatched' || ev.t === 'node.dispatched' || ev.t === 'spawn.created') && c && String(c).trim()) return String(c).trim();
     }
@@ -2540,7 +2713,7 @@ async function runConvergeAndNotify(wsKey, wsPath, info, { manual = false, waitA
   const stamp = new Date().toISOString().slice(0, 10);
 
   // ── 阶段1：开轻量收尾会话干总结 ──
-  const sr = await api.sessions.create({ cwd: wsPath || undefined });
+  const sr = await api.sessions.create({ cwd: winCwd(wsPath) || undefined });
   if (!sr.result.ok) throw new Error('create 收尾会话失败: ' + JSON.stringify(sr.result.error ?? {}).slice(0, 100));
   const workerSid = sr.result.value.sessionId;
   // 创建即登记（不等总结完成）：失败上报的"最新会话"回退与死信复活都要能认出 quest 自建会话
@@ -2688,8 +2861,16 @@ function evaluateQuiet(wsKey) {
 
 /** 巡检：只扫"最近有活动"的工作区（账本 6 小时内动过），避免无谓 IO。 */
 function sweepQuiet() {
-  // 会话缓存每轮刷新一次（一次 RPC），失败自动降级；随后各工作区同步读缓存
-  refreshDshSessions().then(() => sweepQuietDirs()).catch(() => sweepQuietDirs());
+  // 2026-12-02 修：会话列表的刷新单飞（上一轮没回来就不发新一轮），且最多只等它 2 秒——静默判定不再被列表拖住。
+  // 此前先 await 全量 session/list 再扫工作区：列表耗时（近万会话 33 秒起）直接拖慢每一轮静默判定；
+  // 列表比巡检间隔还长时请求会叠起来，静默信号就出不来（2026-12-01 放宽列表超时后 quiet-signal /
+  // ws-activity 两个回归测试因此失败）。快照为空时按"不知道"处理、不门控——与列表失败同一口径。
+  (async () => {
+    // 先给列表刷新最多 2 秒：假 DSH / 列表很快时，本轮判定用的就是新快照；真 DSH 的全量列表要 33 秒，
+    // 等不起就用上一轮的快照——判定最多晚一个巡检周期，但不会被列表拖住。
+    await Promise.race([listSessionsCached(0).catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+    await sweepQuietDirs();
+  })().catch((e) => log('sweepQuiet 异常:', e?.message));
 }
 
 /** 每日晨报（2026-09-20 用户定稿）：工作日固定时刻，quest 直接读账本拼报告→QQ，零 token、不唤醒任何会话。
@@ -2753,9 +2934,9 @@ async function sweepReviewVerdicts() {
       if (!fs.existsSync(wsRq)) continue;
       const noted = new Set();
       try {
-        const raw = readLedgerLines(w.wsKey);
+        const raw = readLedgerEvents(w.wsKey);
         for (let i = raw.length - 1; i >= 0; i--) {
-          let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+          let ev = raw[i]; if (!ev) continue;
           if (ev.t === 'review.notified') { noted.add(ev.pkg + '@' + ev.mtime); }
           if (noted.size > 50) break;
         }
@@ -2829,10 +3010,10 @@ async function buildAndPushDailyReport(stamp) {
         const running = nodes.filter((n) => n.status === 'running').length;
         const total = nodes.length;
         const yh = new Date(Date.now() - 12 * 3600e3).toISOString();
-        const raw = readLedgerLines(w.wsKey);
+        const raw = readLedgerEvents(w.wsKey);
         let ok12 = 0, bad12 = 0; const badNames = [];
         for (let i = raw.length - 1; i >= 0; i--) {
-          let ev; try { ev = JSON.parse(raw[i]); } catch { continue; }
+          let ev = raw[i]; if (!ev) continue;
           if (ev.at && ev.at < yh) break;
           if (ev.t === 'node.completed') ok12++;
           else if (ev.t === 'node.failed') { bad12++; if (!badNames.length && ev.node) { const j = (st.nodes[ev.node]?.events || []).length; } badNames.push(ev.node); }
@@ -3078,7 +3259,7 @@ setInterval(async () => {
 // 静默巡检（quietMinutes/sweepSeconds 可配；测试用小值）
 // 启动时立刻刷一次会话缓存（2026-09-21）：QQ 通知要把会话显示成"标题"（sessionLabel），
 // 靠巡检的 60s 周期太晚——首条通知会退回十六进制短 ID（用户实测："和乱码没啥区别"）。
-refreshDshSessions().catch(() => {});
+listSessionsCached(0).catch(() => {});   // 2026-12-02：走单飞入口，和巡检共用同一个在途请求
 setInterval(() => { try { sweepQuiet(); } catch (e) { log('sweepQuiet 异常:', e?.message); } try { maybeDailyReport(); } catch (e) { log('daily-report 检查异常:', e?.message); } try { sweepSpawns().catch((e) => log('sweepSpawns 异常:', e?.message)); } catch (e) { log('sweepSpawns 异常:', e?.message); } try { sweepReviewVerdicts().catch((e) => log('sweepReviewVerdicts 异常:', e?.message)); } catch (e) { log('sweepReviewVerdicts 异常:', e?.message); } }, Math.max(5, Number(CFG.sweepSeconds ?? 60)) * 1000);
 
 // 版本更新检查:启动 3 分钟后首查,之后每 24h 一次(错峰避开启动风暴)
@@ -3142,7 +3323,7 @@ async function runWorker(wsKey, node, j, runSec) {
   if (activeWorkers.size >= 2) return '（worker 并发上限，跳过总结）';
   let sessionId = null;
   try {
-    const created = await api.sessions.create({ cwd: node.cwd || os.homedir(), agentPreset: CFG.workerPreset || 'quest-worker' });
+    const created = await api.sessions.create({ cwd: winCwd(node.cwd || os.homedir()), agentPreset: CFG.workerPreset || 'quest-worker' });
     if (!created.result.ok) throw new Error(JSON.stringify(created.result.error).slice(0, 120));
     sessionId = created.result.value.sessionId;
     activeWorkers.add(sessionId);
@@ -3339,6 +3520,25 @@ const server = http.createServer(async (req, res) => {
     const ws = u.searchParams.get('ws') || lastActiveWs || '';
     const wsKey = wsKeyOf(ws);
 
+    // 2026-11-30：MCP 桥的探活专用——只证明"进程活着、事件循环能应答、令牌对"，不做任何账本计算。
+    // 此前桥拿 /api/status 当探活（限 1.5 秒），而大工作区的 status 要算几秒，于是每次工具调用
+    // 都被自己的探活挡住，报"服务正忙"（DSH 那边的指令投不出去）。
+    if (req.method === 'GET' && u.pathname === '/api/ping') {
+      return json(200, { ok: true, uptimeSec: Math.round(process.uptime()), questVersion: QUEST_VERSION });
+    }
+    // 2026-12-02 诊断端点：某工作区的会话索引（只读会话目录）长什么样——排查"上报没送到 / 翻页没归档到"时先看这里
+    if (req.method === 'GET' && u.pathname === '/api/session-index') {
+      const t0 = Date.now();
+      const items = dshIndex.sessions(wsKey);
+      const spawned = questSpawnedSids(wsKey);
+      return json(200, {
+        ok: true, ws, wsKey, usable: dshIndex.usable(), root: dshIndex.root(), dirs: dshIndex.dirs(wsKey),
+        count: items.length, sub: items.filter((x) => x.sub).length, questCreated: items.filter((x) => spawned.has(x.sessionId)).length,
+        bytesMB: Math.round(items.reduce((a, x) => a + (x.sizeBytes || 0), 0) / 1048576),
+        ms: Date.now() - t0,
+        sample: items.slice(0, 8).map((x) => ({ sessionId: x.sessionId, updatedAt: new Date(x.updatedAt).toISOString(), sizeKB: Math.round((x.sizeBytes || 0) / 1024), sub: !!x.sub, quest: spawned.has(x.sessionId) })),
+      });
+    }
     if (req.method === 'GET' && u.pathname === '/api/status') {
       const state = buildState(wsKey);
       const plan0 = state.plan ? parsePlan(state.plan) : { nodes: [] };
@@ -3354,12 +3554,12 @@ const server = http.createServer(async (req, res) => {
         after: Array.isArray(n.after) ? n.after : [],
         manual: !!n.manual, shell: n.shell || 'windows', success: n.success || '',
       }));
-      // 2026-10-29：按工作区取未读（防串台——RL 的未读别被主动控制的查询捞走）
+      // 2026-10-29：按工作区取未读（防跨工作区串台）
       const _mine = [], _keep = [];
       for (const m of inbox) (m.wsKey === wsKey || !m.wsKey ? _mine : _keep).push(m);
       inbox.length = 0; inbox.push(..._keep);
       const unread = _mine; // 取走即清
-      writeProgress(wsKey); // 查询即刷新：progress.md 不再等下一个节点事件（排序/状态实时保鲜）
+      writeProgress(wsKey, state); // 查询即刷新：progress.md 不再等下一个节点事件（排序/状态实时保鲜）
       // spawned：quest_spawn 派的子对话（2026-09-22 L3）——AI 与人都要能看见"谁在替我干活"。
       const spawned = buildSpawns(wsKey).slice(-20).reverse().map((s) => ({
         spawnId: s.spawnId, title: s.title, status: s.status,
@@ -3388,8 +3588,8 @@ const server = http.createServer(async (req, res) => {
       // 2026-10-17 治理：节点挂派发者（一次遍历账本建映射，前端/消费方一眼看清是谁派的）
       try {
         const byMap = new Map();
-        for (const line2 of readLedgerLines(wsKey)) {
-          let ev; try { ev = JSON.parse(line2); } catch { continue; }
+        for (const line2 of readLedgerEvents(wsKey)) {
+          let ev = line2; if (!ev) continue;
           if ((ev.t === 'node.dispatched' || ev.t === 'quick.dispatched') && ev.node && ev.dispatchedBy) byMap.set(ev.node, String(ev.dispatchedBy));
         }
         for (const n of nodes) n.by = byMap.get(n.id) || '';
@@ -3782,9 +3982,9 @@ const server = http.createServer(async (req, res) => {
       } catch {}
       // ② 账本节点终态（完成/失败/超时——每根一个时间点）
       try {
-        const raw = readLedgerLines(wsKey).filter(Boolean);
+        const raw = readLedgerEvents(wsKey).filter(Boolean);
         for (const line of raw) {
-          let ev; try { ev = JSON.parse(line); } catch { continue; }
+          let ev = line; if (!ev) continue;
           if (!['node.completed', 'node.failed', 'node.timeout'].includes(ev.t)) continue;
           const ts = Date.parse(ev.at);
           if (!Number.isFinite(ts) || ts < since) continue;
@@ -3801,6 +4001,16 @@ const server = http.createServer(async (req, res) => {
       } catch {}
       events.sort((a, b2) => a.ts - b2.ts);
       return json(200, { ok: true, total: events.length, events: events.slice(-800) }); // 上限800防大账本撑爆
+    }
+    // ── 全盘技术栈交叉图谱（2026-12-03：替代原时间轴页默认视图，带 120s 缓存）──
+    if (req.method === 'GET' && u.pathname === '/api/tech-radar') {
+      try {
+        const refresh = u.searchParams.get('refresh') === '1';
+        const data = buildTechRadar(HOMEOverride, { refresh });
+        return json(200, data);
+      } catch (e) {
+        return json(500, { ok: false, error: String(e?.message || e) });
+      }
     }
     if (req.method === 'POST' && u.pathname === '/api/spawn') {
       const b = await readBody(req);
@@ -3835,7 +4045,7 @@ const server = http.createServer(async (req, res) => {
       const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
       const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
       try {
-        const created = await api.sessions.create({ cwd: hostPathFor(wsPath) || wsPath, agentPreset: 'quest-worker' });
+        const created = await api.sessions.create({ cwd: winCwd(hostPathFor(wsPath) || wsPath), agentPreset: 'quest-worker' });
         if (!created.result.ok) throw new Error(JSON.stringify(created.result.error).slice(0, 160));
         const sid = created.result.value.sessionId;
         // 种子提示：身份 + 交接 + 纪律 + 简报契约（有界返回）。写作口径与 PLAN-TEMPLATE 一致。
@@ -3916,8 +4126,20 @@ const server = http.createServer(async (req, res) => {
           try {
             const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
             const api = new NodeApiClient(CFG.dshBaseUrl, 20000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-            await api.sessions.prompt({ sessionId: sp.by, mode: 'queue', content: [{ type: 'text', text: full }] });
-            routed = true;
+            try {
+              await api.sessions.prompt({ sessionId: sp.by, mode: 'queue', content: [{ type: 'text', text: full }] });
+              routed = true;
+            } catch (e1) {
+              // 2026-11-23 治"简报进坟场"：派发者会话死了/被归档后 prompt 失败，简报只留账本
+              // （用户看不到）。降级改投当前登记主对话——翻页换代/手动换主后，旧派发者的
+              // 在途子对话不再把简报送进坟场。
+              log('spawn 简报投递失败（降级转主对话）:', e1?.message);
+              const ms = loadConvergeState()[wsKey]?.mainSessionId || '';
+              if (ms && ms !== sp.by) {
+                await api.sessions.prompt({ sessionId: ms, mode: 'queue', content: [{ type: 'text', text: `📋【子对话简报·派发者已失效转交】（原派发者 ${String(sp.by).slice(8, 16)} 不可达）\n${msg}` }] });
+                routed = true;
+              }
+            }
           } catch (e) { log('spawn 简报投递失败:', e?.message); }
         }
         appendEvent(wsKey, { t: 'spawn.reported', spawnId: sp.spawnId, sessionId: sp.sessionId, by: sp.by || undefined, routed });
@@ -3930,12 +4152,17 @@ const server = http.createServer(async (req, res) => {
       // （长求解>30min 空闲≠死亡），子对话的简报就永远交不回。改为**兜底转投主对话**：
       // 越级直达用户依然被防住，简报永远有去处。
       const mainSid = loadConvergeState()[wsKey]?.mainSessionId || '';
-      if (caller && mainSid && caller !== mainSid) {
+      // 2026-11-23 治"空caller越级直达用户"（3天14条实锤）：MCP通道notify不带sessionId（caller空），
+      // 原条件要求 caller 非空才走兜底 ⇒ 空caller绕过简报与兜底、直落"点名用户"通道。
+      // 改为：只要本区有登记主对话且 caller 不是主对话，一律兜底转投主对话（更正/撤回类除外——
+      // 晚到的撤回直达用户比转投更安全）。主对话自身（caller==mainSid）仍走点名通道。
+      const isRetractEarly = /^\s*(retract:|更正[:：]|撤回[:：]|作废[:：])/i.test(rawMsg);
+      if (mainSid && caller !== mainSid && !isRetractEarly) {
         let routed = false;
         try {
           const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
           const api = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-          await api.sessions.prompt({ sessionId: mainSid, mode: 'queue', content: [{ type: 'text', text: `📋【子对话简报·兜底转交】（spawn 已被自动收单或未登记，按兜底规则交主对话）\n${msg}` + roleTail(wsKey, mainSid) }] });
+          await api.sessions.prompt({ sessionId: mainSid, mode: 'queue', content: [{ type: 'text', text: `📋【子对话简报·兜底转交】（${caller ? 'spawn 已被自动收单或未登记' : '来源会话未标识（MCP通道无sessionId）'}，按兜底规则交主对话）\n${msg}` + roleTail(wsKey, mainSid) }] });
           routed = true;
         } catch (e) { log('notify 兜底转投主对话失败:', e?.message); }
         appendEvent(wsKey, { t: 'notify.relayed-to-main', sessionId: caller, routed });
@@ -3947,8 +4174,8 @@ const server = http.createServer(async (req, res) => {
       const isRetract = /^\s*(retract:|更正[:：]|撤回[:：]|作废[:：])/i.test(rawMsg);
       let lastPing = 0;
       try {
-        const raw = readLedgerLines(wsKey);
-        for (let i = raw.length - 1; i >= 0; i--) { let ev; try { ev = JSON.parse(raw[i]); } catch { continue; } if (ev.t === 'notify.user-ping') { lastPing = tsOf(ev.at); break; } }
+        const raw = readLedgerEvents(wsKey);
+        for (let i = raw.length - 1; i >= 0; i--) { let ev = raw[i]; if (!ev) continue; if (ev.t === 'notify.user-ping') { lastPing = tsOf(ev.at); break; } }
       } catch {}
       if (!isRetract && lastPing && Date.now() - lastPing < cdMs) return json(200, { ok: false, error: `冷却中（${Math.round((cdMs - (Date.now() - lastPing)) / 1000)}s 后可再发）——每工作区默认 10 分钟一条；更正/撤回类消息首行写"更正："可立即发。` });
       appendEvent(wsKey, { t: 'notify.user-ping', from: caller || undefined });
@@ -4142,21 +4369,25 @@ const server = http.createServer(async (req, res) => {
       // 形态、正反斜杠、以及**尾斜杠**（实测见过 "C:\...\piml_fingertip\" 这种 cwd）——
       // 历史上 4 次翻页 archived 全是 0（9-11 三次 code_kl + 今晚 piml），根子就在这里。
       const sameWs = (cwd) => { try { return wsKeyOf(String(cwd ?? '')) === wsKeyOf(String(b.ws ?? '')); } catch { return false; } };
+      const flipKey = wsKeyOf(String(b.ws ?? ''));
+      const wsItems = await pickWorkspaceSessions(String(b.ws ?? ''));   // 最新在前
       if (b.handoff !== false) {
         try {
-          const lh = await api.sessions.list({});
-          if (!lh.result.ok) throw new Error('session/list 不可用: ' + JSON.stringify(lh.result.error ?? {}).slice(0, 120));
-          const items = lh.result.value?.items ?? [];
-          const mine = items
-            .filter((it) => sameWs(it.cwd))
-            .sort((x, y) => String(y.updatedAt ?? '').localeCompare(String(x.updatedAt ?? '')));
-          if (!mine.length) {
-            results.handoff = { prompted: 0, matched: 0, note: '该工作区 0 个会话匹配（列表共 ' + items.length + ' 个）——翻错工作区了？回执会标明目标' };
+          // 2026-12-02：该工作区的会话改从会话目录索引取（读目录，毫秒级；DSH 按项目目录分目录存会话，
+          //             目录名可由工作区路径算出）——交接/导出/归档三步共用同一份（wsItems，见上）。
+          // 交接稿必须由"能写文件的主对话"来写：登记的主对话 > 最新的非 quest 自建、非子代理会话。
+          // （此前取"最新会话"，而节点不断收尾时最新的往往是收尾用的只读总结代理——它写不了 research-state.md。）
+          const registeredMain = String(loadConvergeState()[flipKey]?.mainSessionId || '');
+          const spawnedNow = questSpawnedSids(flipKey);
+          const live = wsItems.filter((it) => !it.sub && it.sessionId.startsWith('session-') && !spawnedNow.has(it.sessionId));
+          const handoffTarget = String((live.find((it) => it.sessionId === registeredMain) || live[0] || {}).sessionId || '');
+          if (!handoffTarget) {
+            results.handoff = { prompted: 0, matched: wsItems.length, note: '该工作区没有能写交接稿的会话（共 ' + wsItems.length + ' 个，均为 quest 自建或子代理）——翻错工作区了？回执会标明目标' };
           } else {
             const rsFile = path.join(hostPathFor(String(b.ws ?? '')) || String(b.ws ?? ''), 'research-state.md');
             const before = fs.existsSync(rsFile) ? fs.statSync(rsFile).mtimeMs : 0;
             await api.sessions.prompt({
-              sessionId: mine[0].sessionId, mode: 'queue',
+              sessionId: handoffTarget, mode: 'queue',
               content: [{ type: 'text', text: [
                 '【翻页前交接】本会话即将被归档翻篇。请把工作区的 research-state.md **整个重写**为一份交接文档（覆盖旧内容，中文），严格按下面的模板逐节填写；没有的节写"无"；第 4/5 节要具体到文件路径和数字。除写这一个文件外不要做任何别的事，写完只回复"交接已写入"。',
                 '',
@@ -4171,32 +4402,36 @@ const server = http.createServer(async (req, res) => {
               await new Promise((r) => setTimeout(r, 5000));
               try { if (fs.existsSync(rsFile) && fs.statSync(rsFile).mtimeMs > before) { wrote = true; break; } } catch {}
             }
-            results.handoff = { prompted: 1, sessionId: mine[0].sessionId, wrote, waitedSec: Math.round((Date.now() - t0) / 1000), note: wrote ? '老会话已把 research-state.md 写新鲜' : '等待超时（老会话可能卡死/繁忙），新会话将读旧版 research-state.md；旧对话全文在 archive/ 里可 grep' };
+            results.handoff = { prompted: 1, sessionId: handoffTarget, wrote, waitedSec: Math.round((Date.now() - t0) / 1000), note: wrote ? '老会话已把 research-state.md 写新鲜' : '等待超时（老会话可能卡死/繁忙），新会话将读旧版 research-state.md；旧对话全文在 archive/ 里可 grep' };
           }
         } catch (e) { results.handoff = { prompted: 0, note: '交接步骤出错：' + e.message }; }
       }
 
       // 1) 导出旧会话为可搜索的 markdown（AI 的冷存储——翻页后仍可 grep 查旧细节）
       try {
-        const lr0 = await api.sessions.list({});
-        const wsItems = lr0.result.ok
-          ? (lr0.result.value?.items ?? []).filter((it) => String(it.cwd ?? '').replace(/\\/g, '/') === String(b.ws ?? '').replace(/\\/g, '/'))
-          : [];
-        if (wsItems.length) {
-          results.exported = await exportSessionArchive(b.ws, wsItems, wsKeyOf);
-        }
+        // 2026-12-02：后台导出。大工作区（上千个会话、几百 MB 日志）全量导出要几分钟，而桥等翻页接口最多 240 秒——
+        // 不能让导出卡住翻页（归档/开新会话/注入恢复提示照常进行），导出完成或失败在服务日志各留一行。
+        const expSkip = questEphemeralSids(flipKey);
+        results.exported = { status: 'running', file: path.join(hostPathFor(String(b.ws ?? '')) || String(b.ws ?? ''), 'archive', `flip-${new Date().toISOString().slice(0, 10)}.md`), total: wsItems.length, skippedQuest: expSkip.size };
+        exportSessionArchive(b.ws, wsItems, {
+          wsKeyOf, sessionsRoot: dshIndex.root(), skip: expSkip,
+          maxMB: Number(CFG.flip?.exportMaxMB ?? 0), maxMs: Number(CFG.flip?.exportMaxSec ?? 1800) * 1000,
+          onProgress: ({ done, total, elapsedMs }) => { if (done % 500 === 0) log(`flip export ${flipKey}: ${done}/${total}，${Math.round(elapsedMs / 1000)} 秒`); },
+        }).then((r) => {
+          log(`flip export ${flipKey}: 完成 ${r.sessions}/${r.total} 个会话 ${r.messages} 条消息，${r.sizeMB} MB，${r.elapsedSec} 秒${r.truncated ? '（有截断）' : ''} → ${r.file}`);
+        }).catch((e) => {
+          log(`flip export ${flipKey}: 失败`, e?.message);
+        });
       } catch (e) { results.errors.push('export: ' + e.message); }
       // 1.5) 重建 API 连接（导出大文件耗时，旧连接可能已断——0.1.5 实测踩过）
       const api2 = new NodeApiClient(CFG.dshBaseUrl, 30000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
       // 2) 归档旧会话（该工作区下所有会话）——sameWs 归一匹配 + 假成功防线
       results.matched = 0;
       try {
-        const lr = await api2.sessions.list({});
-        if (!lr.result.ok) throw new Error('session/list 不可用: ' + JSON.stringify(lr.result.error ?? {}).slice(0, 120));
-        const items = lr.result.value?.items ?? [];
-        results.matched = items.filter((it) => sameWs(it.cwd)).length;
+        const items = wsItems;
+        results.matched = items.length;
         for (const item of items) {
-          if (sameWs(item.cwd)) {
+          {
             try {
               await api.workspace.archiveSession({ sessionId: item.sessionId });
               results.archived.push(item.sessionId);
@@ -4215,7 +4450,7 @@ const server = http.createServer(async (req, res) => {
       try {
         // 2026-09-23：flip 新会话的 cwd 也走统一解析链（b.ws 缺失时不再静默落 DSH 默认 cwd）
         const flipCwd = hostPathFor(String(b.ws ?? '')) || b.ws || resolveWsPath(wsKey);
-        const created = await api.sessions.create({ cwd: flipCwd || undefined, agentPreset: b.preset || undefined });
+        const created = await api.sessions.create({ cwd: winCwd(flipCwd) || undefined, agentPreset: b.preset || undefined });
         if (!created.result.ok) throw new Error(JSON.stringify(created.result.error).slice(0, 150));
         results.created = created.result.value.sessionId;
         if (!results.created) throw new Error('create 返回 ok 但没有 sessionId');
@@ -4361,15 +4596,11 @@ const server = http.createServer(async (req, res) => {
           // 这里核对"调用者会话的 cwd 是否就是目标工作区"，不匹配直接拒（用户亲手操作路径除外）。
           if (!b.userAuthorized) {
             try {
-              const { NodeApiClient } = await import('./lib/dsh-client-v2.mjs');
-              const apiC = new NodeApiClient(CFG.dshBaseUrl, 15000, { token: CFG.dshToken || undefined, tokenLog: CFG.dshTokenLog || undefined });
-              const lrC = await apiC.sessions.list({});
-              const sC = (lrC.result.value?.items ?? []).find((x) => String(x.sessionId) === sid);
-              if (sC) {
-                let cwdKey = ''; try { cwdKey = wsKeyOf(String(sC.cwd || '')); } catch {}
-                if (cwdKey && cwdKey !== wsKey) {
-                  return json(200, { ok: false, error: `跨工作区操作被拒：你的会话目录属于 ${cwdKey.slice(-28)}，而目标是 ${wsKey.slice(-28)}。主对话每工作区独立——你只能接管自己工作区。（若确需跨区，请用户经 QQ 亲手操作。）` });
-                }
+              // 2026-12-02：改查会话目录——这个会话存在哪个项目目录下（每个项目目录一次 stat，毫秒级），就是哪个工作区的会话。
+              // 此前靠全量 session/list 核对，而它的耗时（35 秒）早已跨过超时，校验形同虚设。
+              const sDir = dshIndex.dirOfSession(sid);
+              if (sDir && !dshIndex.dirs(wsKey).includes(sDir)) {
+                return json(200, { ok: false, error: `跨工作区操作被拒：你的会话目录属于 ${decodeDirName(sDir).slice(-28)}，而目标是 ${wsKey.slice(-28)}。主对话每工作区独立——你只能接管自己工作区。（若确需跨区，请用户经 QQ 亲手操作。）` });
               }
             } catch { /* 校验失败不阻断（DSH 不可达时按原逻辑走） */ }
           }
@@ -4762,6 +4993,17 @@ const readBody = (req) => new Promise((resolve, reject) => {
   req.on('data', (c) => { d += c; if (d.length > 1024 * 1024) req.destroy(); });
   req.on('end', () => { try { resolve(d ? JSON.parse(d) : {}); } catch (e) { reject(e); } });
   req.on('error', reject);
+});
+
+// 2026-11-20 治僵尸实例：autostart 误拉重复实例时 EADDRINUSE 走全局 uncaughtException
+// 被"已拦截，服务继续"——绑口失败的实例没有监听器却可能带着顶层定时器赖着不死。
+// 绑口失败 = 本实例无意义，干净退出（真实例在别的进程里）。
+server.on('error', (e) => {
+  if (e?.code === 'EADDRINUSE') {
+    log(`端口 ${CFG.port || 3110} 已被占用（已有实例在跑），本实例退出。`);
+    process.exit(0);
+  }
+  log('server error（已拦截，服务继续）:', String(e?.stack || e).slice(0, 300));
 });
 
 server.listen(CFG.port || 3110, '127.0.0.1', () => {

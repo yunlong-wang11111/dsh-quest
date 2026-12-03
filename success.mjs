@@ -68,6 +68,39 @@ export function parseSuccessClaims(text) {
     claims.conditions.push({ kind: 'metric', what: `${metric}${op}${val}`, metric, op, value: Number(val) });
   }
 
+  // 4) 裸写的完成标记（2026-12-01 修）：全大写、带下划线的标识符（D3SEP_OK / DR_TRAIN_OK / FETCH_DONE）
+  //    不带引号、没有扩展名、不是阈值——此前三类规则一条都不认，等于没写判据，只能退回通用路径。
+  //    而通用路径要求"标记后紧跟行尾"，标记后面带 `n=1000 secs=1296` 这类汇总时也认不出 ⇒ 实跑
+  //    正常的节点被判 suspect/no-output（实测多条跑了二三十分钟的训练/缓存任务因此误报）。
+  //    只认"全大写 + 含下划线"的形状，避免把白话判据里的普通词当成关键词。
+  //    只在"整个判据就是一个裸标记"时生效：判据里还有别的词（如"A_OK 或 B_DONE"这种二选一的白话）
+  //    时保持原行为（退回通用路径），免得把"或"关系误读成"都要出现"。
+  {
+    const whole = src.trim();
+    if (/^[A-Z][A-Z0-9]{1,11}(?:_[A-Z0-9]+)+$/.test(whole) && whole.length <= 60
+      && !claims.keywords.some((k) => k.text === whole) && !claims.artifacts.some((a) => a.what === whole)) {
+      claims.keywords.push({ kind: 'keyword', what: whole, text: whole });
+    }
+  }
+
+  // 5) 白话里没加引号的完成标记（2026-12-02 修）：MCP 工具说明写的是"白话即可"，实际判据于是长这样——
+  //    「日志出现 VERIFY-INDEX-OK」「日志尾含 BACKEND-DONE=3080 回来」。标记没加引号、带连字符，上面四条
+  //    一条都不认 ⇒ 等于没写判据 ⇒ 退回通用路径 ⇒ 实跑正常的节点被判 suspect/no-output
+  //    （当天自己派的 4 个只读核对节点里 2 个中招）。
+  //    规则：全大写、至少含一个 _ 或 - 、末段是完成词（OK/DONE/…）的标识符，且整个判据里只有这一个候选——
+  //    出现多个候选多半是"A 或 B"的二选一白话，判据里带"或/任一"的都不猜（保持原行为）。
+  //    要求末段是完成词，是为了不把"GPT-4""SCI-EXPANDED"这类顺带提到的大写词当成关键词；
+  //    紧跟扩展名的（OUT_READY.json）是文件名不是日志标记，已被前面规则当产物，不当关键词。
+  {
+    const markerTail = /(?:^|[_-])(?:ok|done|pass(?:ed)?|success|end|finish(?:ed)?|complete(?:d)?|ready|saved|written|merged)$/i;
+    const toks = [...new Set(src.match(/\b[A-Z][A-Z0-9]{1,11}(?:[_-][A-Z0-9]+)+\b(?!\.)/g) || [])].filter((t) => t.length <= 60 && markerTail.test(t));
+    const orWords = /或|任一|任意一个|二者之一|二选一|\bor\b|\beither\b/i;
+    const taken = (t) => claims.keywords.some((k) => k.text.includes(t)) || claims.artifacts.some((a) => a.what.includes(t));
+    if (toks.length === 1 && !orWords.test(src) && !taken(toks[0])) {
+      claims.keywords.push({ kind: 'keyword', what: toks[0], text: toks[0] });
+    }
+  }
+
   claims.total = claims.keywords.length + claims.artifacts.length + claims.conditions.length;
   return claims;
 }
