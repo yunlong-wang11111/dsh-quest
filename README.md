@@ -24,6 +24,15 @@
 | mcp-libre | docx↔pdf 文档转换（公式感知路由保真） | [yunlong-wang11111/mcp-libre](https://github.com/yunlong-wang11111/mcp-libre) |
 | qq-bridge-work | QQ 桥工作版（群→工作区映射/审批推送/晨报） | [yunlong-wang11111/qq-bridge-work](https://github.com/yunlong-wang11111/qq-bridge-work) |
 
+### MCP 目录 / MCP Directory
+
+[![dsh-quest MCP server](https://glama.ai/mcp/servers/yunlong-wang11111/dsh-quest/badges/score.svg)](https://glama.ai/mcp/servers/yunlong-wang11111/dsh-quest)
+
+收录状态：[官方 MCP Registry](https://registry.modelcontextprotocol.io) 元数据已就绪（见 [`server.json`](server.json)）；[Glama](https://glama.ai/mcp/servers/yunlong-wang11111/dsh-quest)、[Smithery](https://smithery.ai)、[MCP Servers Directory](https://mcpservers.org) 提交中。在 Glama 目录页你可以：
+
+- 在线浏览本服务器的全部工具列表与质量评分，**无需本地安装**即可先看再决定；
+- 用 [MCP Inspector](https://glama.ai/mcp/inspector) 在线试跑工具。
+
 > 下方详细文档面向 DSH（DeepSeek Harness）插件用户与服务运维参考。
 
 ## 为什么做这个 / Why
