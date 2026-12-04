@@ -145,7 +145,14 @@ async function q(method, pathname, body, timeoutMs = 60000) {
 const ok = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }] });
 const fail = (obj) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }], isError: true });
 
-const server = new McpServer({ name: 'quest', version: '0.6.7' });
+// 版本号取自 package.json（2026-12-04：此前硬编码 '0.6.7'，客户端与 Glama 等目录页会把过期版本号原样展示）
+function pkgVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf-8'));
+    return pkg.version || '0';
+  } catch { return '0'; }
+}
+const server = new McpServer({ name: 'quest', version: pkgVersion() });
 
 server.tool(
   'quest_plan',

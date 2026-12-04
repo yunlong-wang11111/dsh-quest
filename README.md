@@ -266,7 +266,7 @@ node server.mjs        # 启动 quest 服务（3110）
 node mcp-server.mjs    # MCP 服务器（stdio，由 agent 拉起，无需手动运行）
 ```
 
-暴露 12 个工具：`quest_plan` `quest_dispatch` `quest_run` `quest_spawn` `quest_status` `quest_log` `quest_probe` `quest_files` `quest_cancel` `quest_flip` `quest_notify` `quest_lit`。
+暴露 17 个工具：`quest_plan` `quest_specify` `quest_dispatch` `quest_run` `quest_spawn` `quest_tell` `quest_track` `quest_status` `quest_log` `quest_probe` `quest_files` `quest_cancel` `quest_notify` `quest_lit` `quest_flip` `quest_register_main` `quest_register_role`。
 
 **接入方式**（把路径换成你的实际路径）：
 
