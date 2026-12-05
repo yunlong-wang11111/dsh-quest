@@ -2891,10 +2891,22 @@ function saveDailyReportState(s) {
 // 与 pocket 面板提示同效,但 quest 是常驻服务:检查 GitHub 最新 release,
 // 发现新版 ①QQ 推一次(每版本只推一次,状态文件去重) ②inbox+status 暴露给 AI。
 // 测试沙箱(notify off)与 updateCheck:false 时完全静默,不发网络请求之外的副作用。
-const QUEST_VERSION = '0.8.5';
+// 版本号取自 package.json（2026-12-04：此前硬编码 '0.8.5'——/api/ping 与 /api/status 自报的版本一直不对，
+// 更新检查也会把已经装上的新版当成"有更新"再提醒一次）。mcp-server.mjs 同样处理。
+function pkgVersion() {
+  try { return JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'package.json'), 'utf-8')).version || '0'; }
+  catch { return '0'; }
+}
+const QUEST_VERSION = pkgVersion();
 const QUEST_REPO = 'yunlong-wang11111/dsh-quest';
 let updateInfo = null; // {current, latest, notified} 挂到 /api/status
 function updateCheckStateFile() { return path.join(HOMEOverride, 'update-check-state.json'); }
+/** latest 是不是比 current 新：逐段比数字。本地领先于 GitHub 最新 Release 时（比如刚发版、Release 还没建）不算有更新。 */
+function newerVersion(latest, current) {
+  const a = String(latest).split('.').map(Number), b = String(current).split('.').map(Number);
+  for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); }
+  return false;
+}
 async function checkQuestUpdate() {
   if (CFG.updateCheck === false || notifyKind(CFG) === 'off') return;
   try {
@@ -2908,7 +2920,7 @@ async function checkQuestUpdate() {
     if (!r.ok) return;
     const tag = ((await r.json()) || {}).tag_name || '';
     const latest = String(tag).replace(/^v/i, '');
-    if (!/^\d+\.\d+\.\d+/.test(latest) || latest === QUEST_VERSION) { updateInfo = null; return; }
+    if (!/^\d+\.\d+\.\d+/.test(latest) || !newerVersion(latest, QUEST_VERSION)) { updateInfo = null; return; }
     let st = {}; try { st = JSON.parse(fs.readFileSync(updateCheckStateFile(), 'utf8')) || {}; } catch {}
     updateInfo = { current: QUEST_VERSION, latest, notified: st.notified === latest };
     if (st.notified === latest) return; // 该版本已推过

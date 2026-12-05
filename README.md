@@ -323,6 +323,14 @@ env = { QUEST_URL = "http://127.0.0.1:3110" }
 
 实测（机械模式）：`python mech_test.py` → `completed | ok | finish-keyword`，loss 指标 `1.5 → 1.05` 自动提取——**全程零模型调用**。
 
+## v0.9.5 新增（2026-12-04，发布整理：npm 包补齐许可证与容器配置）
+
+- **版本号统一读 `package.json`**：`server.mjs` 的版本此前硬编码 `0.8.5`——`/api/ping` 与 `/api/status` 自报的版本一直不对，更新检查也会把已装的新版当成“有更新”。现在与 `mcp-server.mjs` 一样读 `package.json`；更新检查只在 GitHub 最新 Release 比本地新时才提醒
+- **`package.json` 补 `license: MIT`**：npm 包元数据与 Glama 等目录页据此展示许可证
+- **新增 `Dockerfile` / `.dockerignore` / `glama.json`**：目录页可据此构建镜像、提供可部署的 Release
+- **重启再认领的 quick 节点不再吞回执**：服务重启后接管的任务结束时，成功回执与失败上报照常送达派发者（2026-12-03 的修复在 v0.9.4 标签里；npm 上的 0.9.4 发布于修复之前，随本版补上）
+- 文档：README 首屏重排（场景简介 + 截图 + 快速开始）、新增 MCP 目录区、工具数更正为 17
+
 ## v0.9.4 新增（2026-12-03，工作区会话索引 + 控制台技术图谱 + 稳定性加固）
 
 - **工作区会话索引（`lib/session-index.mjs`）**：按项目目录直接索引该工作区会话（含裸 UUID 原生子代理），摆脱万级会话下全量 `session/list` 耗时 30s+ 的瓶颈（降至 ~0.3s）；失败上报、翻页归档、跨区登记校验全部切走索引，并保留缓存/重试兜底
